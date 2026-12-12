@@ -1,0 +1,226 @@
+"""Hash-chained, Merkle-rooted, append-only evidence ledger."""
+
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+import hashlib
+import json
+from pathlib import Path
+import threading
+from typing import Any
+
+from app.core.config import DATA_DIR
+
+LEDGER_PATH = DATA_DIR / "ledger.jsonl"
+_singleton: "Ledger | None" = None
+
+
+def _sha(*parts: bytes) -> str:
+    """Compute hex-encoded SHA-256 over the concatenation of byte parts."""
+    digest = hashlib.sha256()
+    for part in parts:
+        digest.update(part)
+    return digest.hexdigest()
+
+
+def _canonical_json(payload: dict[str, Any]) -> bytes:
+    """Serialize a payload dictionary into deterministic UTF-8 JSON bytes."""
+    return json.dumps(
+        payload,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+
+
+def _payload_hash(payload: dict[str, Any]) -> str:
+    """Hash a canonicalized payload dictionary using SHA-256."""
+    return _sha(_canonical_json(payload))
+
+
+def _leaf_hash(prev_leaf_hash: str, timestamp: str, payload_hash: str) -> str:
+    """Bind a ledger entry to its predecessor leaf hash and timestamp."""
+    return _sha(
+        prev_leaf_hash.encode("utf-8"),
+        timestamp.encode("utf-8"),
+        payload_hash.encode("utf-8"),
+    )
+
+
+def _merkle_root(leaf_hashes: list[str]) -> str:
+    """Compute an RFC 6962-style binary Merkle root over leaf hashes."""
+    if not leaf_hashes:
+        return _sha()
+    level = list(leaf_hashes)
+    while len(level) > 1:
+        if len(level) % 2 == 1:
+            level.append(level[-1])
+        level = [
+            _sha(bytes.fromhex(level[i]), bytes.fromhex(level[i + 1]))
+            for i in range(0, len(level), 2)
+        ]
+    return level[0]
+
+
+@dataclass(frozen=True)
+class LedgerEntry:
+    """Immutable record stored in the append-only evidence ledger."""
+
+    seq: int
+    timestamp: str
+    payload_type: str
+    payload_id: str
+    payload: dict[str, Any]
+    payload_hash: str
+    leaf_hash: str
+    prev_leaf_hash: str
+    merkle_root: str
+
+    def to_json_line(self) -> str:
+        """Serialize the full entry, including payload, as a single JSONL line."""
+        return json.dumps(asdict(self), separators=(",", ":"), sort_keys=True)
+
+    def to_api_dict(self) -> dict[str, Any]:
+        """Return entry metadata without the embedded payload."""
+        return {
+            "seq": self.seq,
+            "timestamp": self.timestamp,
+            "payload_type": self.payload_type,
+            "payload_id": self.payload_id,
+            "payload_hash": self.payload_hash,
+            "leaf_hash": self.leaf_hash,
+            "prev_leaf_hash": self.prev_leaf_hash,
+            "merkle_root": self.merkle_root,
+        }
+
+
+class TamperedLedgerError(Exception):
+    """Raised or reported when ledger integrity verification fails."""
+
+    def __init__(self, seq: int, reason: str) -> None:
+        self.seq = seq
+        self.reason = reason
+        super().__init__(f"ledger tamper detected at seq={seq}: {reason}")
+
+
+class Ledger:
+    """Append-only, hash-chained, Merkle-rooted JSONL evidence log."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._entries: list[LedgerEntry] = []
+        self._lock = threading.Lock()
+        if path.exists():
+            self._load()
+
+    def _load(self) -> None:
+        """Load existing ledger entries from the backing JSONL file."""
+        with self.path.open("r", encoding="utf-8") as handle:
+            for raw_line in handle:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                data = json.loads(line)
+                self._entries.append(LedgerEntry(**data))
+
+    def append(
+        self,
+        payload_type: str,
+        payload_id: str,
+        payload: dict[str, Any],
+    ) -> LedgerEntry:
+        """Append a new tamper-evident entry and persist it to disk."""
+        with self._lock:
+            seq = len(self._entries)
+            timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            prev = self._entries[-1].leaf_hash if self._entries else ""
+            payload_hash = _payload_hash(payload)
+            leaf_hash = _leaf_hash(prev, timestamp, payload_hash)
+            root = _merkle_root([e.leaf_hash for e in self._entries] + [leaf_hash])
+            entry = LedgerEntry(
+                seq,
+                timestamp,
+                payload_type,
+                payload_id,
+                payload,
+                payload_hash,
+                leaf_hash,
+                prev,
+                root,
+            )
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with self.path.open("a", encoding="utf-8") as handle:
+                handle.write(entry.to_json_line() + "\n")
+            self._entries.append(entry)
+            return entry
+
+    def verify(self) -> tuple[bool, list[TamperedLedgerError]]:
+        """Recompute payload hashes, chain links, and Merkle roots across entries."""
+        errors: list[TamperedLedgerError] = []
+        prev = ""
+        leaf_hashes: list[str] = []
+
+        for entry in self._entries:
+            recomputed_payload_hash = _payload_hash(entry.payload)
+            if recomputed_payload_hash != entry.payload_hash:
+                errors.append(
+                    TamperedLedgerError(
+                        entry.seq,
+                        "payload hash mismatch — payload was edited after signing",
+                    )
+                )
+
+            expected_leaf = _leaf_hash(prev, entry.timestamp, recomputed_payload_hash)
+            if expected_leaf != entry.leaf_hash:
+                errors.append(
+                    TamperedLedgerError(
+                        entry.seq,
+                        "leaf hash / chain broken — timestamp or hash was forged",
+                    )
+                )
+            leaf_hashes.append(entry.leaf_hash)
+            prev = entry.leaf_hash
+
+            expected_root = _merkle_root(leaf_hashes)
+            if expected_root != entry.merkle_root:
+                errors.append(
+                    TamperedLedgerError(
+                        entry.seq,
+                        "merkle root mismatch — tree structure was altered",
+                    )
+                )
+
+        return (len(errors) == 0, errors)
+
+    def all_entries(self) -> list[LedgerEntry]:
+        """Return a shallow copy of all entries currently in the ledger."""
+        return list(self._entries)
+
+    def latest_root(self) -> str:
+        """Return the latest Merkle root, or the empty-tree SHA-256 constant."""
+        return self._entries[-1].merkle_root if self._entries else _sha()
+
+    def __len__(self) -> int:
+        """Return the number of entries in the ledger."""
+        return len(self._entries)
+
+    def _tamper_for_demo(self, seq: int) -> None:
+        """DEMO ONLY: Forge a leaf hash on disk to prove verification fails."""
+        with self._lock:
+            with self.path.open("r", encoding="utf-8") as handle:
+                lines = [line.strip() for line in handle if line.strip()]
+            target = json.loads(lines[seq])
+            target["leaf_hash"] = "0" * 64
+            lines[seq] = json.dumps(target, separators=(",", ":"), sort_keys=True)
+            with self.path.open("w", encoding="utf-8") as handle:
+                for line in lines:
+                    handle.write(line + "\n")
+            self._entries.clear()
+            self._load()
+
+
+def get_ledger() -> Ledger:
+    """Return the process-wide Ledger singleton."""
+    global _singleton
+    if _singleton is None:
+        _singleton = Ledger(LEDGER_PATH)
+    return _singleton

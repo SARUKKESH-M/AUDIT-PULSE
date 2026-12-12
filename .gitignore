@@ -11,6 +11,7 @@ venv/
 # Data and environment
 backend/data/*.db
 backend/data/*.sqlite
+backend/data/*.jsonl
 .env
 .env.local
 

@@ -35,3 +35,4 @@ async def get_db() -> AsyncIterator[AsyncSession]:
     """Yield an async database session for FastAPI request dependencies."""
     async with async_session_maker() as session:
         yield session
+

@@ -177,3 +177,4 @@ async def test_create_approval_for_check(db_session: AsyncSession) -> None:
     assert approval.id > 0
     assert len(check.approvals) == 1
     assert check.approvals[0].approver == "alice"
+

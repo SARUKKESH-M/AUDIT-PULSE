@@ -37,3 +37,4 @@ async def db_session() -> AsyncIterator[AsyncSession]:
 
     async with async_session_maker() as session:
         yield session
+
