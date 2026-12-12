@@ -1,5 +1,6 @@
 """Pydantic API schemas for AuditPulse."""
 
+from datetime import datetime
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -48,3 +49,65 @@ class TamperDemoResult(BaseModel):
     seq: int
     message: str
     verify_after: LedgerVerifyResult
+
+
+class FrameworkOut(BaseModel):
+    """Public summary of a loaded compliance framework."""
+
+    id: int
+    code: str
+    name: str
+    version: str
+    description: str
+    control_count: int = 0
+
+
+class ControlOut(BaseModel):
+    """Public representation of a compliance control and its evidence spec."""
+
+    id: int
+    framework_code: str
+    code: str
+    title: str
+    description: str
+    criticality: int
+    evidence_kind: str
+    evidence_spec: dict[str, Any]
+    created_at: datetime
+
+
+class MappingOut(BaseModel):
+    """Bidirectional cross-framework control equivalence mapping."""
+
+    mapping_id: int
+    this_control_id: int
+    this_control_code: str
+    this_framework_code: str
+    other_control_id: int
+    other_control_code: str
+    other_framework_code: str
+    other_control_title: str
+    similarity: float
+    note: str
+
+
+class RulePackLoadRequest(BaseModel):
+    """Request body specifying a YAML rule pack or mapping file path."""
+
+    path: str
+
+
+class RulePackLoadResult(BaseModel):
+    """Summary returned after loading or updating a YAML rule pack."""
+
+    framework_code: str
+    framework_name: str
+    controls_loaded: int
+
+
+class MappingLoadResult(BaseModel):
+    """Summary returned after loading cross-framework control mappings."""
+
+    mappings_loaded: int
+    mappings: list[MappingOut]
+

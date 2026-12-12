@@ -1,0 +1,47 @@
+framework:
+  code: DPDP2023
+  name: Digital Personal Data Protection Act, 2023
+  version: "2023"
+  description: India's data protection law governing processing of digital personal data.
+controls:
+  - code: §8
+    title: Obligations of data fiduciary
+    description: Data fiduciary must be accountable and comply with obligations for personal data processing.
+    criticality: 5
+    evidence:
+      kind: github_file
+      path: SECURITY.md
+      description: Security policy documents data handling obligations and accountability.
+  - code: §6
+    title: Consent and lawful processing
+    description: Processing must be for a lawful purpose with valid consent or legitimate use.
+    criticality: 5
+    evidence:
+      kind: document
+      doc_text: Consent management procedure — collection, recording, and withdrawal of consent.
+      description: Consent management process documented and operational.
+  - code: §8(5)
+    title: Security safeguards
+    description: Data fiduciary must implement reasonable security safeguards to prevent personal data breach.
+    criticality: 5
+    evidence:
+      kind: github_branch_protection
+      branch: main
+      description: Branch protection prevents unauthorized changes to data-handling code.
+  - code: §8(6)
+    title: Breach notification
+    description: Notify the Data Protection Board and affected data principals of any personal data breach.
+    criticality: 4
+    evidence:
+      kind: github_file
+      path: docs/incident-response.md
+      description: Incident response and breach notification procedure documented.
+  - code: §10
+    title: Rights of data principal
+    description: Data principal has rights to access, correct, erase, and grievance redressal.
+    criticality: 4
+    evidence:
+      kind: document
+      doc_text: Data principal rights procedure — access, correction, erasure, and grievance handling.
+      description: Data subject rights request handling process documented.
+

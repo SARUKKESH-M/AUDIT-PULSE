@@ -1,0 +1,55 @@
+framework:
+  code: ISO27001
+  name: ISO/IEC 27001:2022
+  version: "2022"
+  description: Information security management systems — requirements and Annex A controls.
+controls:
+  - code: A.5.1
+    title: Policies for information security
+    description: Management should define, approve and publish policies for information security.
+    criticality: 5
+    evidence:
+      kind: github_file
+      path: SECURITY.md
+      description: Security policy document committed to the repository root.
+  - code: A.5.7
+    title: Threat intelligence
+    description: Procedures to collect and analyze threat intelligence.
+    criticality: 3
+    evidence:
+      kind: github_file
+      path: docs/threat-model.md
+      description: Threat model document exists in the repository.
+  - code: A.5.15
+    title: Access control
+    description: Rules to control logical access to information and systems.
+    criticality: 4
+    evidence:
+      kind: github_branch_protection
+      branch: main
+      description: Branch protection on main enforces review before merge.
+  - code: A.5.23
+    title: Cloud services security
+    description: Security measures for the use of cloud services.
+    criticality: 4
+    evidence:
+      kind: document
+      doc_text: Cloud service provider security assessment report or SOC 2 / ISO 27001 certificate.
+      description: Cloud provider security attestation on file.
+  - code: A.8.25
+    title: Secure development lifecycle
+    description: Rules for secure software development and testing.
+    criticality: 4
+    evidence:
+      kind: github_file
+      path: CODEOWNERS
+      description: CODEOWNERS file defines who must review changes to protected paths.
+  - code: A.8.28
+    title: Secure coding
+    description: Rules to ensure secure coding practices are applied.
+    criticality: 3
+    evidence:
+      kind: github_file
+      path: .github/workflows/ci.yml
+      description: CI workflow runs automated checks on every pull request.
+

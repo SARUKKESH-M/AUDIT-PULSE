@@ -224,3 +224,4 @@ def get_ledger() -> Ledger:
     if _singleton is None:
         _singleton = Ledger(LEDGER_PATH)
     return _singleton
+

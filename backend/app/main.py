@@ -3,25 +3,40 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.database import init_db
+from app.core.database import async_session_maker, get_db, init_db
 from app.core.ledger import get_ledger
+from app.models.db import Control, Framework
 from app.models.schemas import (
     AppendRequest,
+    ControlOut,
+    FrameworkOut,
     LedgerEntryOut,
     LedgerError,
     LedgerVerifyResult,
+    MappingLoadResult,
+    MappingOut,
+    RulePackLoadRequest,
+    RulePackLoadResult,
     TamperDemoResult,
 )
+from app.services.control_mapper import get_framework_summary, get_mappings_for_control
+from app.services.rule_parser import load_all_rulepacks, load_mapping, load_rulepack
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """Manage application startup and shutdown lifecycle."""
     await init_db()
+    async with async_session_maker() as session:
+        result = await session.execute(select(Framework))
+        if result.scalars().first() is None:
+            await load_all_rulepacks(session)
     get_ledger()
     yield
 
@@ -123,4 +138,109 @@ async def ledger_tamper_demo(seq: int) -> TamperDemoResult:
             errors=[LedgerError(seq=e.seq, reason=e.reason) for e in errors],
         ),
     )
+
+
+@app.post("/rulepacks/load", tags=["rules"], response_model=RulePackLoadResult)
+async def rulepacks_load(
+    body: RulePackLoadRequest,
+    session: AsyncSession = Depends(get_db),
+) -> RulePackLoadResult:
+    """Load or update a framework rule pack from a YAML file."""
+    try:
+        framework = await load_rulepack(session, body.path)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    count = await session.scalar(
+        select(func.count(Control.id)).where(Control.framework_id == framework.id)
+    )
+    return RulePackLoadResult(
+        framework_code=framework.code,
+        framework_name=framework.name,
+        controls_loaded=int(count or 0),
+    )
+
+
+@app.post("/rulepacks/load-mapping", tags=["rules"], response_model=MappingLoadResult)
+async def rulepacks_load_mapping(
+    body: RulePackLoadRequest,
+    session: AsyncSession = Depends(get_db),
+) -> MappingLoadResult:
+    """Load or update cross-framework control mappings from a YAML file."""
+    try:
+        mappings = await load_mapping(session, body.path)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    result_items: list[MappingOut] = []
+    for mapping in mappings:
+        enriched = await get_mappings_for_control(session, mapping.control_id)
+        result_items.extend(
+            MappingOut(**item) for item in enriched if item["mapping_id"] == mapping.id
+        )
+    return MappingLoadResult(mappings_loaded=len(mappings), mappings=result_items)
+
+
+@app.get("/frameworks", tags=["rules"], response_model=list[FrameworkOut])
+async def list_frameworks(
+    session: AsyncSession = Depends(get_db),
+) -> list[FrameworkOut]:
+    """List all loaded compliance frameworks with their control counts."""
+    summary = await get_framework_summary(session)
+    return [FrameworkOut(**item) for item in summary]
+
+
+@app.get(
+    "/frameworks/{code}/controls",
+    tags=["rules"],
+    response_model=list[ControlOut],
+)
+async def list_framework_controls(
+    code: str,
+    session: AsyncSession = Depends(get_db),
+) -> list[ControlOut]:
+    """List all controls belonging to a specific compliance framework."""
+    result = await session.execute(
+        select(Control)
+        .join(Framework, Control.framework_id == Framework.id)
+        .where(Framework.code == code)
+        .order_by(Control.code)
+    )
+    controls = result.scalars().all()
+    if not controls:
+        raise HTTPException(
+            status_code=404,
+            detail=f"framework {code} not found or has no controls",
+        )
+    return [
+        ControlOut(
+            id=c.id,
+            framework_code=code,
+            code=c.code,
+            title=c.title,
+            description=c.description,
+            criticality=c.criticality,
+            evidence_kind=c.evidence_kind,
+            evidence_spec=c.evidence_spec,
+            created_at=c.created_at,
+        )
+        for c in controls
+    ]
+
+
+@app.get(
+    "/controls/{control_id}/mappings",
+    tags=["rules"],
+    response_model=list[MappingOut],
+)
+async def list_control_mappings(
+    control_id: int,
+    session: AsyncSession = Depends(get_db),
+) -> list[MappingOut]:
+    """List cross-framework mappings involving a specific control."""
+    mappings = await get_mappings_for_control(session, control_id)
+    return [MappingOut(**item) for item in mappings]
 

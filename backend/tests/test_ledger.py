@@ -82,3 +82,4 @@ def test_empty_ledger_verify(tmp_path: Path) -> None:
     assert errors == []
     assert len(ledger) == 0
     assert ledger.latest_root() != ""
+

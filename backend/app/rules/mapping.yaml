@@ -1,0 +1,18 @@
+mappings:
+  - from: ISO27001:A.5.1
+    to: DPDP2023:§8
+    similarity: 0.85
+    note: Security policy (SECURITY.md) satisfies both ISO 27001 policy requirement and DPDP §8 accountability — one proof, two laws.
+  - from: ISO27001:A.5.15
+    to: DPDP2023:§8(5)
+    similarity: 0.80
+    note: Branch protection (access control) satisfies DPDP §8(5) security safeguards requirement.
+  - from: ISO27001:A.8.25
+    to: DPDP2023:§8(5)
+    similarity: 0.70
+    note: Secure development lifecycle (CODEOWNERS) supports DPDP §8(5) security safeguards.
+  - from: ISO27001:A.5.7
+    to: DPDP2023:§8(6)
+    similarity: 0.65
+    note: Threat model document supports breach detection and notification under DPDP §8(6).
+
