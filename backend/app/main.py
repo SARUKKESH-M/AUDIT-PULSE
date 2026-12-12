@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -44,7 +45,9 @@ from app.models.schemas import (
 from app.services.approval import approve_check
 from app.services.control_mapper import get_framework_summary, get_mappings_for_control
 from app.services.evaluator import evaluate_evidence
+from app.services.exporter import generate_csv, generate_pdf
 from app.services.github_adapter import collect_evidence_for_framework
+from app.services.report_service import gather_report_data
 from app.services.rule_parser import load_all_rulepacks, load_mapping, load_rulepack
 
 
@@ -550,5 +553,45 @@ async def approve_check_route(
         comment=approval.comment,
         created_at=approval.created_at,
         ledger_seq=approval.ledger_seq,
+    )
+
+
+@app.get("/reports/audit.csv", tags=["reports"])
+async def export_audit_csv(
+    run_id: str = Query(...),
+    session: AsyncSession = Depends(get_db),
+) -> Response:
+    """Download an audit report for run_id as a CSV attachment."""
+    try:
+        report_data = await gather_report_data(session, run_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    csv_content = generate_csv(report_data)
+    return Response(
+        content=csv_content,
+        media_type="text/csv",
+        headers={
+            "Content-Disposition": f"attachment; filename=auditpulse_{run_id}.csv"
+        },
+    )
+
+
+@app.get("/reports/audit.pdf", tags=["reports"])
+async def export_audit_pdf(
+    run_id: str = Query(...),
+    session: AsyncSession = Depends(get_db),
+) -> Response:
+    """Download an audit report for run_id as a PDF attachment."""
+    try:
+        report_data = await gather_report_data(session, run_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    pdf_bytes = generate_pdf(report_data)
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f"attachment; filename=auditpulse_{run_id}.pdf"
+        },
     )
 
