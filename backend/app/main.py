@@ -3,9 +3,9 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,6 +28,9 @@ from app.models.schemas import (
     CollectRequest,
     CollectResult,
     ControlOut,
+    DashboardOut,
+    DriftReport,
+    ErrorResponse,
     EvaluateRequest,
     EvaluateResult,
     EvidenceOut,
@@ -40,15 +43,19 @@ from app.models.schemas import (
     RiskScoreOut,
     RulePackLoadRequest,
     RulePackLoadResult,
+    RunHistoryItem,
     TamperDemoResult,
+    TrustScoreOut,
 )
 from app.services.approval import approve_check
 from app.services.control_mapper import get_framework_summary, get_mappings_for_control
+from app.services.drift_service import compare_runs
 from app.services.evaluator import evaluate_evidence
 from app.services.exporter import generate_csv, generate_pdf
 from app.services.github_adapter import collect_evidence_for_framework
 from app.services.report_service import gather_report_data
 from app.services.rule_parser import load_all_rulepacks, load_mapping, load_rulepack
+from app.services.summary_service import gather_dashboard, gather_run_history
 
 
 @asynccontextmanager
@@ -80,6 +87,34 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(HTTPException)
+async def http_exception_handler(
+    _request: Request,
+    exc: HTTPException,
+) -> JSONResponse:
+    """Reshape FastAPI HTTPExceptions into the standard ErrorResponse shape."""
+    payload = ErrorResponse(
+        error="HTTPException",
+        detail=str(exc.detail),
+        status_code=exc.status_code,
+    )
+    return JSONResponse(status_code=exc.status_code, content=payload.model_dump())
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(
+    _request: Request,
+    exc: Exception,
+) -> JSONResponse:
+    """Return consistent JSON error payloads for unhandled server exceptions."""
+    payload = ErrorResponse(
+        error=exc.__class__.__name__,
+        detail=str(exc),
+        status_code=500,
+    )
+    return JSONResponse(status_code=500, content=payload.model_dump())
 
 
 @app.get("/", tags=["meta"])
@@ -594,4 +629,45 @@ async def export_audit_pdf(
             "Content-Disposition": f"attachment; filename=auditpulse_{run_id}.pdf"
         },
     )
+
+
+@app.get("/dashboard", tags=["dashboard"], response_model=DashboardOut)
+async def get_dashboard(
+    session: AsyncSession = Depends(get_db),
+) -> DashboardOut:
+    """Return full compliance posture, trust score, risk breakdown, and run history."""
+    data = await gather_dashboard(session)
+    return DashboardOut(**data)
+
+
+@app.get("/runs", tags=["dashboard"], response_model=list[RunHistoryItem])
+async def list_runs(
+    session: AsyncSession = Depends(get_db),
+) -> list[RunHistoryItem]:
+    """List all evidence collection and evaluation runs ordered most-recent-first."""
+    runs = await gather_run_history(session)
+    return [RunHistoryItem(**item) for item in runs]
+
+
+@app.get("/drift", tags=["dashboard"], response_model=DriftReport)
+async def get_drift(
+    run_a: str = Query(...),
+    run_b: str = Query(...),
+    session: AsyncSession = Depends(get_db),
+) -> DriftReport:
+    """Compare two evaluation runs and report control-level compliance drift."""
+    try:
+        report = await compare_runs(session, run_a, run_b)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return DriftReport(**report)
+
+
+@app.get("/trust-score", tags=["dashboard"], response_model=TrustScoreOut)
+async def get_trust_score(
+    session: AsyncSession = Depends(get_db),
+) -> TrustScoreOut:
+    """Return the current composite trust score and component breakdown."""
+    dashboard = await gather_dashboard(session)
+    return TrustScoreOut(**dashboard["trust_score"])
 

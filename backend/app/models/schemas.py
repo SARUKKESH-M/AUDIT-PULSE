@@ -220,3 +220,75 @@ class ApproveRequest(BaseModel):
     decision: str
     comment: str = ""
 
+
+class TrustScoreComponent(BaseModel):
+    """Single weighted component contributing to the composite trust score."""
+
+    weight: float
+    value: float
+    contribution: float
+
+
+class TrustScoreOut(BaseModel):
+    """Composite trust score, letter grade, and component breakdown."""
+
+    score: float
+    grade: str
+    components: dict[str, TrustScoreComponent]
+
+
+class RunHistoryItem(BaseModel):
+    """Summary of one evidence collection and compliance evaluation cycle."""
+
+    run_id: str
+    framework_code: str
+    collected_at: str
+    total: int
+    passed: int
+    failed: int
+    errors: int
+    compliance_pct: float
+    pending_approvals: int
+
+
+class DashboardOut(BaseModel):
+    """Full system posture returned by the dashboard endpoint."""
+
+    status: str
+    message: str | None = None
+    trust_score: TrustScoreOut
+    most_recent_run: dict[str, Any] | None
+    summary: dict[str, Any]
+    risk_breakdown: dict[str, Any]
+    ledger: dict[str, Any]
+    runs: list[RunHistoryItem]
+
+
+class DriftChange(BaseModel):
+    """Per-control status delta between two evaluation runs."""
+
+    control_code: str
+    control_title: str
+    change_type: str
+    status_a: str
+    status_b: str
+    direction: str
+
+
+class DriftReport(BaseModel):
+    """Comparison summary and control-level changes between two runs."""
+
+    run_a: str
+    run_b: str
+    drift_detected: bool
+    summary: dict[str, Any]
+    changes: list[DriftChange]
+
+
+class ErrorResponse(BaseModel):
+    """Standardized JSON error payload returned by the centralized error handler."""
+
+    error: str
+    detail: str
+    status_code: int
+
