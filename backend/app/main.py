@@ -3,7 +3,7 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,10 +11,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.database import async_session_maker, get_db, init_db
 from app.core.ledger import get_ledger
-from app.models.db import Control, Framework
+from app.models.db import Control, Evidence as EvidenceModel, Framework
 from app.models.schemas import (
     AppendRequest,
+    CollectRequest,
+    CollectResult,
     ControlOut,
+    EvidenceOut,
     FrameworkOut,
     LedgerEntryOut,
     LedgerError,
@@ -26,6 +29,7 @@ from app.models.schemas import (
     TamperDemoResult,
 )
 from app.services.control_mapper import get_framework_summary, get_mappings_for_control
+from app.services.github_adapter import collect_evidence_for_framework
 from app.services.rule_parser import load_all_rulepacks, load_mapping, load_rulepack
 
 
@@ -243,4 +247,120 @@ async def list_control_mappings(
     """List cross-framework mappings involving a specific control."""
     mappings = await get_mappings_for_control(session, control_id)
     return [MappingOut(**item) for item in mappings]
+
+
+def _to_evidence_out(
+    ev: EvidenceModel,
+    control: Control,
+    framework: Framework,
+) -> EvidenceOut:
+    """Build an enriched EvidenceOut schema from ORM rows."""
+    return EvidenceOut(
+        id=ev.id,
+        source=ev.source,
+        control_id=ev.control_id,
+        control_code=control.code,
+        control_title=control.title,
+        framework_code=framework.code,
+        spec_kind=ev.spec_kind,
+        status=ev.status,
+        content_hash=ev.content_hash,
+        collected_at=ev.collected_at,
+        raw=ev.raw,
+        detail=ev.detail,
+        run_id=ev.run_id,
+    )
+
+
+@app.post("/evidence/collect", tags=["evidence"], response_model=CollectResult)
+async def evidence_collect(
+    body: CollectRequest,
+    session: AsyncSession = Depends(get_db),
+) -> CollectResult:
+    """Collect evidence for all controls in a compliance framework."""
+    try:
+        evidence_list = await collect_evidence_for_framework(
+            session,
+            body.repo,
+            body.framework_code,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    evidence_out: list[EvidenceOut] = []
+    for ev in evidence_list:
+        control = await session.get(Control, ev.control_id)
+        if control is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"control {ev.control_id} not found",
+            )
+        framework = await session.get(Framework, control.framework_id)
+        if framework is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"framework {control.framework_id} not found",
+            )
+        evidence_out.append(_to_evidence_out(ev, control, framework))
+
+    present = sum(1 for item in evidence_list if item.status == "present")
+    missing = sum(1 for item in evidence_list if item.status == "missing")
+    error = sum(1 for item in evidence_list if item.status == "error")
+    return CollectResult(
+        run_id=evidence_list[0].run_id if evidence_list else "",
+        repo=body.repo,
+        framework_code=body.framework_code,
+        evidence_count=len(evidence_list),
+        present=present,
+        missing=missing,
+        error=error,
+        evidence=evidence_out,
+    )
+
+
+@app.get("/evidence", tags=["evidence"], response_model=list[EvidenceOut])
+async def list_evidence(
+    run_id: str | None = Query(default=None),
+    framework_code: str | None = Query(default=None),
+    session: AsyncSession = Depends(get_db),
+) -> list[EvidenceOut]:
+    """List collected evidence, optionally filtered by run_id and framework_code."""
+    stmt = (
+        select(EvidenceModel, Control, Framework)
+        .join(Control, EvidenceModel.control_id == Control.id)
+        .join(Framework, Control.framework_id == Framework.id)
+    )
+    if run_id is not None:
+        stmt = stmt.where(EvidenceModel.run_id == run_id)
+    if framework_code is not None:
+        stmt = stmt.where(Framework.code == framework_code)
+    stmt = stmt.order_by(EvidenceModel.collected_at.desc())
+
+    result = await session.execute(stmt)
+    return [
+        _to_evidence_out(ev, control, framework)
+        for ev, control, framework in result.all()
+    ]
+
+
+@app.get("/evidence/{evidence_id}", tags=["evidence"], response_model=EvidenceOut)
+async def get_evidence(
+    evidence_id: int,
+    session: AsyncSession = Depends(get_db),
+) -> EvidenceOut:
+    """Retrieve a single collected evidence record by ID."""
+    result = await session.execute(
+        select(EvidenceModel, Control, Framework)
+        .join(Control, EvidenceModel.control_id == Control.id)
+        .join(Framework, Control.framework_id == Framework.id)
+        .where(EvidenceModel.id == evidence_id)
+    )
+    row = result.first()
+    if row is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"evidence {evidence_id} not found",
+        )
+    ev, control, framework = row
+    return _to_evidence_out(ev, control, framework)
 

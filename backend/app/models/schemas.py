@@ -111,3 +111,42 @@ class MappingLoadResult(BaseModel):
     mappings_loaded: int
     mappings: list[MappingOut]
 
+
+class CollectRequest(BaseModel):
+    """Request payload to collect evidence for all controls in a framework."""
+
+    repo: str
+    framework_code: str
+    owner: str = "compliance-lead"
+
+
+class EvidenceOut(BaseModel):
+    """Enriched evidence record joined with control and framework metadata."""
+
+    id: int
+    source: str
+    control_id: int
+    control_code: str
+    control_title: str
+    framework_code: str
+    spec_kind: str
+    status: str
+    content_hash: str
+    collected_at: datetime
+    raw: dict[str, Any]
+    detail: str
+    run_id: str
+
+
+class CollectResult(BaseModel):
+    """Summary and collected evidence items produced by an evidence run."""
+
+    run_id: str
+    repo: str
+    framework_code: str
+    evidence_count: int
+    present: int
+    missing: int
+    error: int
+    evidence: list[EvidenceOut]
+
