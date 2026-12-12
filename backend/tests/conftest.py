@@ -1,6 +1,7 @@
 """Pytest fixtures for async database testing."""
 
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -37,4 +38,15 @@ async def db_session() -> AsyncIterator[AsyncSession]:
 
     async with async_session_maker() as session:
         yield session
+
+
+@pytest.fixture(autouse=True)
+def _reset_ledger(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reset the ledger singleton before each test for isolation."""
+    from app.core import ledger as ledger_module
+
+    test_ledger = ledger_module.Ledger(tmp_path / "test_ledger.jsonl")
+    monkeypatch.setattr(ledger_module, "_singleton", test_ledger)
+    monkeypatch.setattr(ledger_module, "LEDGER_PATH", tmp_path / "test_ledger.jsonl")
+    monkeypatch.setattr(ledger_module, "get_ledger", lambda: test_ledger)
 

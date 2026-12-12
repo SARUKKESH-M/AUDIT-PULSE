@@ -11,12 +11,24 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.database import async_session_maker, get_db, init_db
 from app.core.ledger import get_ledger
-from app.models.db import Control, Evidence as EvidenceModel, Framework
+from app.models.db import (
+    Approval,
+    Check as CheckModel,
+    Control,
+    Evidence as EvidenceModel,
+    Framework,
+    RiskScore,
+)
 from app.models.schemas import (
     AppendRequest,
+    ApprovalOut,
+    ApproveRequest,
+    CheckOut,
     CollectRequest,
     CollectResult,
     ControlOut,
+    EvaluateRequest,
+    EvaluateResult,
     EvidenceOut,
     FrameworkOut,
     LedgerEntryOut,
@@ -24,11 +36,14 @@ from app.models.schemas import (
     LedgerVerifyResult,
     MappingLoadResult,
     MappingOut,
+    RiskScoreOut,
     RulePackLoadRequest,
     RulePackLoadResult,
     TamperDemoResult,
 )
+from app.services.approval import approve_check
 from app.services.control_mapper import get_framework_summary, get_mappings_for_control
+from app.services.evaluator import evaluate_evidence
 from app.services.github_adapter import collect_evidence_for_framework
 from app.services.rule_parser import load_all_rulepacks, load_mapping, load_rulepack
 
@@ -363,4 +378,177 @@ async def get_evidence(
         )
     ev, control, framework = row
     return _to_evidence_out(ev, control, framework)
+
+
+async def _to_check_out(
+    session: AsyncSession,
+    check: CheckModel,
+    control: Control,
+    framework: Framework,
+) -> CheckOut:
+    """Build an enriched CheckOut schema with optional RiskScore and Approval."""
+    risk_result = await session.execute(
+        select(RiskScore).where(RiskScore.check_id == check.id)
+    )
+    risk = risk_result.scalar_one_or_none()
+    approval_result = await session.execute(
+        select(Approval).where(Approval.check_id == check.id)
+    )
+    approval = approval_result.scalar_one_or_none()
+
+    return CheckOut(
+        id=check.id,
+        control_id=check.control_id,
+        control_code=control.code,
+        control_title=control.title,
+        framework_code=framework.code,
+        evidence_id=check.evidence_id,
+        status=check.status,
+        reason=check.reason,
+        run_id=check.run_id,
+        created_at=check.created_at,
+        ledger_seq=check.ledger_seq,
+        risk_score=(
+            RiskScoreOut(
+                id=risk.id,
+                check_id=risk.check_id,
+                level=risk.level,
+                likelihood=risk.likelihood,
+                impact=risk.impact,
+                score=risk.score,
+                owner=risk.owner,
+                due_date=risk.due_date,
+                rationale=risk.rationale,
+            )
+            if risk is not None
+            else None
+        ),
+        approval=(
+            ApprovalOut(
+                id=approval.id,
+                check_id=approval.check_id,
+                approver=approval.approver,
+                decision=approval.decision,
+                comment=approval.comment,
+                created_at=approval.created_at,
+                ledger_seq=approval.ledger_seq,
+            )
+            if approval is not None
+            else None
+        ),
+    )
+
+
+@app.post("/checks/evaluate", tags=["checks"], response_model=EvaluateResult)
+async def checks_evaluate(
+    body: EvaluateRequest,
+    session: AsyncSession = Depends(get_db),
+) -> EvaluateResult:
+    """Evaluate all evidence for run_id into scored, ledgered compliance checks."""
+    try:
+        checks = await evaluate_evidence(session, body.run_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    passed = sum(1 for item in checks if item.status == "pass")
+    failed = sum(1 for item in checks if item.status == "fail")
+    errors = sum(1 for item in checks if item.status == "error")
+    risk_count = 0
+    for item in checks:
+        if item.status in ("fail", "error"):
+            risk_res = await session.execute(
+                select(RiskScore).where(RiskScore.check_id == item.id)
+            )
+            if risk_res.scalar_one_or_none() is not None:
+                risk_count += 1
+
+    return EvaluateResult(
+        run_id=body.run_id,
+        total_checks=len(checks),
+        passed=passed,
+        failed=failed,
+        errors=errors,
+        risk_scores_created=risk_count,
+        ledger_entries=sum(1 for item in checks if item.ledger_seq is not None),
+    )
+
+
+@app.get("/checks", tags=["checks"], response_model=list[CheckOut])
+async def list_checks(
+    run_id: str | None = Query(default=None),
+    status: str | None = Query(default=None),
+    framework_code: str | None = Query(default=None),
+    session: AsyncSession = Depends(get_db),
+) -> list[CheckOut]:
+    """List evaluated checks with optional filtering by run_id, status, and framework."""
+    stmt = (
+        select(CheckModel, Control, Framework)
+        .join(Control, CheckModel.control_id == Control.id)
+        .join(Framework, Control.framework_id == Framework.id)
+    )
+    if run_id is not None:
+        stmt = stmt.where(CheckModel.run_id == run_id)
+    if status is not None:
+        stmt = stmt.where(CheckModel.status == status)
+    if framework_code is not None:
+        stmt = stmt.where(Framework.code == framework_code)
+    stmt = stmt.order_by(CheckModel.created_at.desc())
+
+    result = await session.execute(stmt)
+    return [
+        await _to_check_out(session, check, control, framework)
+        for check, control, framework in result.all()
+    ]
+
+
+@app.get("/checks/{check_id}", tags=["checks"], response_model=CheckOut)
+async def get_check(
+    check_id: int,
+    session: AsyncSession = Depends(get_db),
+) -> CheckOut:
+    """Retrieve a single evaluated compliance check by ID."""
+    result = await session.execute(
+        select(CheckModel, Control, Framework)
+        .join(Control, CheckModel.control_id == Control.id)
+        .join(Framework, Control.framework_id == Framework.id)
+        .where(CheckModel.id == check_id)
+    )
+    row = result.first()
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"check {check_id} not found")
+    check, control, framework = row
+    return await _to_check_out(session, check, control, framework)
+
+
+@app.post(
+    "/checks/{check_id}/approve",
+    tags=["checks"],
+    response_model=ApprovalOut,
+)
+async def approve_check_route(
+    check_id: int,
+    body: ApproveRequest,
+    session: AsyncSession = Depends(get_db),
+) -> ApprovalOut:
+    """Record a human approval or rejection for a compliance check."""
+    try:
+        approval = await approve_check(
+            session,
+            check_id,
+            body.approver,
+            body.decision,
+            body.comment,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return ApprovalOut(
+        id=approval.id,
+        check_id=approval.check_id,
+        approver=approval.approver,
+        decision=approval.decision,
+        comment=approval.comment,
+        created_at=approval.created_at,
+        ledger_seq=approval.ledger_seq,
+    )
 

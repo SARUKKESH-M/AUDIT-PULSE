@@ -1,6 +1,6 @@
 """Pydantic API schemas for AuditPulse."""
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -149,4 +149,74 @@ class CollectResult(BaseModel):
     missing: int
     error: int
     evidence: list[EvidenceOut]
+
+
+class RiskScoreOut(BaseModel):
+    """Risk quantification attached to a failed or errored compliance check."""
+
+    id: int
+    check_id: int
+    level: str
+    likelihood: float
+    impact: float
+    score: float
+    owner: str
+    due_date: date | None
+    rationale: str
+
+
+class ApprovalOut(BaseModel):
+    """Human approval or rejection recorded against a compliance check."""
+
+    id: int
+    check_id: int
+    approver: str
+    decision: str
+    comment: str
+    created_at: datetime
+    ledger_seq: int | None
+
+
+class CheckOut(BaseModel):
+    """Enriched compliance check with optional risk score and approval."""
+
+    id: int
+    control_id: int
+    control_code: str
+    control_title: str
+    framework_code: str
+    evidence_id: int | None
+    status: str
+    reason: str
+    run_id: str
+    created_at: datetime
+    ledger_seq: int | None
+    risk_score: RiskScoreOut | None = None
+    approval: ApprovalOut | None = None
+
+
+class EvaluateRequest(BaseModel):
+    """Request payload specifying the evidence run_id to evaluate."""
+
+    run_id: str
+
+
+class EvaluateResult(BaseModel):
+    """Summary counts produced by evaluating an evidence run."""
+
+    run_id: str
+    total_checks: int
+    passed: int
+    failed: int
+    errors: int
+    risk_scores_created: int
+    ledger_entries: int
+
+
+class ApproveRequest(BaseModel):
+    """Request payload for submitting a human decision on a check."""
+
+    approver: str
+    decision: str
+    comment: str = ""
 

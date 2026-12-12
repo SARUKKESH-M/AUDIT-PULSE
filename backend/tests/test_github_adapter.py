@@ -118,3 +118,4 @@ async def test_collect_evidence_for_framework(db_session: AsyncSession) -> None:
         select(Evidence).where(Evidence.run_id == run_id)
     )
     assert len(persisted.scalars().all()) == 6
+
