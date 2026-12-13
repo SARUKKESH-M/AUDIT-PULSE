@@ -1,0 +1,27 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body {
+  @apply bg-cream text-navy font-sans antialiased text-sm;
+}
+
+/* Custom scrollbar: thin, warm gray */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #f5f1ea;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #e4e0d8;
+  border-radius: 3px;
+}
+
+/* Table sticky header */
+.table-sticky-header {
+  @apply sticky top-0 bg-paper z-10;
+}
