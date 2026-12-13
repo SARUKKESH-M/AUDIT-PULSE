@@ -6,7 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 import threading
-from typing import Any
+from typing import Any, TextIO
 
 from app.core.config import DATA_DIR
 
@@ -108,9 +108,60 @@ class Ledger:
     def __init__(self, path: Path) -> None:
         self.path = path
         self._entries: list[LedgerEntry] = []
+        self._leaf_hashes: list[str] = []
+        self._peaks: list[str | None] = []
+        self._file_handle: TextIO | None = None
         self._lock = threading.Lock()
         if path.exists():
             self._load()
+
+    def _rebuild_peak(self, leaf_hash: str) -> str:
+        """Fold a leaf hash into MMR peaks and return the RFC 6962-equivalent root."""
+        node = leaf_hash
+        idx = 0
+        while idx < len(self._peaks) and self._peaks[idx] is not None:
+            left_peak = self._peaks[idx]
+            assert left_peak is not None
+            node = _sha(bytes.fromhex(left_peak), bytes.fromhex(node))
+            self._peaks[idx] = None
+            idx += 1
+        if idx < len(self._peaks):
+            self._peaks[idx] = node
+        else:
+            self._peaks.append(node)
+
+        first = 0
+        while first < len(self._peaks) and self._peaks[first] is None:
+            first += 1
+        if first >= len(self._peaks):
+            return _sha()
+
+        cur = self._peaks[first]
+        assert cur is not None
+        cur_height = first
+        for level in range(first + 1, len(self._peaks)):
+            peak = self._peaks[level]
+            if peak is None:
+                continue
+            while cur_height < level:
+                cur = _sha(bytes.fromhex(cur), bytes.fromhex(cur))
+                cur_height += 1
+            cur = _sha(bytes.fromhex(peak), bytes.fromhex(cur))
+            cur_height += 1
+        return cur
+
+    def _get_file_handle(self) -> TextIO:
+        """Lazily open and cache the append-mode file handle."""
+        if self._file_handle is None:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self._file_handle = self.path.open("a", encoding="utf-8")
+        return self._file_handle
+
+    def close(self) -> None:
+        """Close the cached append file handle if currently open."""
+        if self._file_handle is not None:
+            self._file_handle.close()
+            self._file_handle = None
 
     def _load(self) -> None:
         """Load existing ledger entries from the backing JSONL file."""
@@ -120,7 +171,10 @@ class Ledger:
                 if not line:
                     continue
                 data = json.loads(line)
-                self._entries.append(LedgerEntry(**data))
+                entry = LedgerEntry(**data)
+                self._entries.append(entry)
+                self._leaf_hashes.append(entry.leaf_hash)
+                self._rebuild_peak(entry.leaf_hash)
 
     def append(
         self,
@@ -135,7 +189,8 @@ class Ledger:
             prev = self._entries[-1].leaf_hash if self._entries else ""
             payload_hash = _payload_hash(payload)
             leaf_hash = _leaf_hash(prev, timestamp, payload_hash)
-            root = _merkle_root([e.leaf_hash for e in self._entries] + [leaf_hash])
+            self._leaf_hashes.append(leaf_hash)
+            root = self._rebuild_peak(leaf_hash)
             entry = LedgerEntry(
                 seq,
                 timestamp,
@@ -147,9 +202,9 @@ class Ledger:
                 prev,
                 root,
             )
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            with self.path.open("a", encoding="utf-8") as handle:
-                handle.write(entry.to_json_line() + "\n")
+            handle = self._get_file_handle()
+            handle.write(entry.to_json_line() + "\n")
+            handle.flush()
             self._entries.append(entry)
             return entry
 
@@ -206,6 +261,7 @@ class Ledger:
     def _tamper_for_demo(self, seq: int) -> None:
         """DEMO ONLY: Forge a leaf hash on disk to prove verification fails."""
         with self._lock:
+            self.close()
             with self.path.open("r", encoding="utf-8") as handle:
                 lines = [line.strip() for line in handle if line.strip()]
             target = json.loads(lines[seq])
@@ -215,6 +271,8 @@ class Ledger:
                 for line in lines:
                     handle.write(line + "\n")
             self._entries.clear()
+            self._leaf_hashes.clear()
+            self._peaks.clear()
             self._load()
 
 

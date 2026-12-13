@@ -1,0 +1,16 @@
+**/.venv/
+**/node_modules/
+**/__pycache__/
+**/*.pyc
+**/htmlcov/
+**/.pytest_cache/
+**/data/*.db
+**/data/*.jsonl
+**/.env
+**/.env.local
+**/dist/
+**/.git/
+**/.vscode/
+**/.idea/
+**/*.md
+!docs/*.md

@@ -10,7 +10,14 @@ from reportlab.lib.enums import TA_CENTER, TA_LEFT
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
-from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus import (
+    KeepTogether,
+    Paragraph,
+    SimpleDocTemplate,
+    Spacer,
+    Table,
+    TableStyle,
+)
 
 CSV_COLUMNS = [
     "framework",
@@ -269,12 +276,14 @@ def generate_pdf(report_data: dict[str, Any]) -> bytes:
     story.append(findings_table)
     story.append(Spacer(1, 8 * mm))
 
-    story.append(Paragraph("Failed Controls — Detail", heading_style))
+    failed_section: list[Any] = [
+        Paragraph("Failed Controls — Detail", heading_style)
+    ]
     failed_checks = [
         c for c in report_data["checks"] if c["status"] in ("fail", "error")
     ]
     if not failed_checks:
-        story.append(
+        failed_section.append(
             Paragraph("No failed controls. All checks passed.", normal_style)
         )
     else:
@@ -283,22 +292,22 @@ def generate_pdf(report_data: dict[str, Any]) -> bytes:
                 f"<b>{html.escape(str(check['control_code']))} — "
                 f"{html.escape(str(check['control_title']))}</b>"
             )
-            story.append(Paragraph(ctrl_heading, detail_title_style))
-            story.append(
+            failed_section.append(Paragraph(ctrl_heading, detail_title_style))
+            failed_section.append(
                 Paragraph(
                     f"Reason: {html.escape(str(check['reason']))}",
                     normal_style,
                 )
             )
             if check["risk_rationale"]:
-                story.append(
+                failed_section.append(
                     Paragraph(
                         f"Risk: {html.escape(str(check['risk_rationale']))}",
                         normal_style,
                     )
                 )
             if check["approval_decision"]:
-                story.append(
+                failed_section.append(
                     Paragraph(
                         f"Approved by {html.escape(str(check['approver']))} "
                         f"({html.escape(str(check['approval_decision']))}): "
@@ -307,8 +316,11 @@ def generate_pdf(report_data: dict[str, Any]) -> bytes:
                     )
                 )
             else:
-                story.append(Paragraph("Approval: pending review", normal_style))
-            story.append(Spacer(1, 3 * mm))
+                failed_section.append(
+                    Paragraph("Approval: pending review", normal_style)
+                )
+            failed_section.append(Spacer(1, 3 * mm))
+    story.append(KeepTogether(failed_section))
 
     story.append(Spacer(1, 10 * mm))
     story.append(

@@ -1,6 +1,6 @@
 # AuditPulse — Benchmark Results
 
-**Generated:** 2026-12-13T04:59:14+00:00
+**Generated:** 2026-12-13T05:11:44+00:00
 **Environment:** Python 3.12.10, SQLite (file-based), SHA-256 (hashlib stdlib)
 **Mode:** Mock (no network I/O)
 
@@ -8,11 +8,11 @@
 
 | Benchmark | N | Time (s) | Rate | Unit |
 |---|---|---|---|---|
-| Ledger Append | 1000 | 3.104 | 322 | entries/sec |
-| Ledger Verify | 1000 | 1.5914 | 628 | entries/sec |
-| Evidence Collection (mock) | 6 | 0.1207 | 50 | controls/sec |
-| Full Pipeline (collect->evaluate->report->CSV->PDF) | 1 | 0.318 | 3.1 | runs/sec |
-| PDF Generation | 10 | 0.2984 | 34 | PDFs/sec |
+| Ledger Append | 1000 | 0.2524 | 3961 | entries/sec |
+| Ledger Verify | 1000 | 3.1484 | 318 | entries/sec |
+| Evidence Collection (mock) | 6 | 0.1101 | 54 | controls/sec |
+| Full Pipeline (collect->evaluate->report->CSV->PDF) | 1 | 0.4346 | 2.3 | runs/sec |
+| PDF Generation | 10 | 0.3062 | 33 | PDFs/sec |
 
 ## Summary
 

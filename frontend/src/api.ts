@@ -7,7 +7,10 @@ import type {
   LedgerVerifyResponse,
 } from './types'
 
-const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000'
+const API_BASE =
+  import.meta.env.VITE_API_URL !== undefined
+    ? import.meta.env.VITE_API_URL
+    : 'http://localhost:8000'
 
 interface ApiErrorBody {
   detail?: string
@@ -15,7 +18,8 @@ interface ApiErrorBody {
 }
 
 async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(`${API_BASE}${path}`, {
+  const url = API_BASE ? `${API_BASE}${path}` : `/api${path}`
+  const response = await fetch(url, {
     headers: {
       'Content-Type': 'application/json',
       ...(options?.headers ?? {}),

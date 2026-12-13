@@ -30,8 +30,8 @@ from app.services.rule_parser import load_rulepack
 def bench_ledger_append(n: int = 1000) -> dict[str, Any]:
     """Measure sequential append throughput on a temp JSONL ledger."""
     tmp_dir = Path(tempfile.mkdtemp())
+    ledger = Ledger(tmp_dir / "bench_ledger.jsonl")
     try:
-        ledger = Ledger(tmp_dir / "bench_ledger.jsonl")
         start = time.perf_counter()
         for i in range(n):
             ledger.append(
@@ -48,14 +48,15 @@ def bench_ledger_append(n: int = 1000) -> dict[str, Any]:
             "unit": "entries/sec",
         }
     finally:
+        ledger.close()
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 def bench_ledger_verify(n: int = 1000) -> dict[str, Any]:
     """Measure full hash-chain and Merkle tree verification throughput."""
     tmp_dir = Path(tempfile.mkdtemp())
+    ledger = Ledger(tmp_dir / "bench_verify.jsonl")
     try:
-        ledger = Ledger(tmp_dir / "bench_verify.jsonl")
         for i in range(n):
             ledger.append("check", f"c{i}", {"i": i})
         start = time.perf_counter()
@@ -70,6 +71,7 @@ def bench_ledger_verify(n: int = 1000) -> dict[str, Any]:
             "unit": "entries/sec",
         }
     finally:
+        ledger.close()
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
@@ -132,6 +134,8 @@ async def bench_full_pipeline() -> dict[str, Any]:
             "unit": "runs/sec",
         }
     finally:
+        if isinstance(ledger_module._singleton, Ledger):
+            ledger_module._singleton.close()
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
@@ -166,6 +170,8 @@ async def bench_pdf_generation() -> dict[str, Any]:
             "unit": "PDFs/sec",
         }
     finally:
+        if isinstance(ledger_module._singleton, Ledger):
+            ledger_module._singleton.close()
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 

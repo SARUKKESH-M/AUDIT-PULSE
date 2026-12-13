@@ -15,6 +15,8 @@ backend/data/*.sqlite
 backend/data/*.jsonl
 .env
 .env.local
+backend/.env
+frontend/.env
 
 # Frontend
 frontend/node_modules/
