@@ -2,17 +2,16 @@ import { useEffect, useState } from 'react'
 import { Loader2, LogOut, RefreshCw, ShieldCheck, User, XCircle } from 'lucide-react'
 import {
   approveCheck,
-  clearStoredDemoKey,
+  clearStoredSessionToken,
   collectEvidence,
   evaluateChecks,
   getChecks,
   getCurrentUser,
   getDashboard,
-  getStoredDemoKey,
+  getStoredSessionToken,
   logoutSession,
-  setStoredDemoKey,
+  setStoredSessionToken,
   UnauthorizedError,
-  verifyDemoKey,
 } from './api'
 import CheckTable from './components/CheckTable'
 import CollectPanel from './components/CollectPanel'
@@ -32,7 +31,7 @@ function gradeBadgeClass(grade: string): string {
 
 export default function App() {
   const [authenticated, setAuthenticated] = useState<boolean>(() =>
-    Boolean(getStoredDemoKey())
+    Boolean(getStoredSessionToken())
   )
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null)
   const [authError, setAuthError] = useState<string | null>(null)
@@ -40,13 +39,13 @@ export default function App() {
   const [checks, setChecks] = useState<CheckItem[]>([])
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null)
   const [loading, setLoading] = useState<boolean>(() =>
-    Boolean(getStoredDemoKey())
+    Boolean(getStoredSessionToken())
   )
   const [error, setError] = useState<string | null>(null)
   const [collectLoading, setCollectLoading] = useState(false)
 
   function handleUnauthorized(message?: string) {
-    clearStoredDemoKey()
+    clearStoredSessionToken()
     setAuthenticated(false)
     setCurrentUser(null)
     setDashboard(null)
@@ -132,22 +131,8 @@ export default function App() {
     }
   }, [authenticated])
 
-  async function handleUnlockDemoKey(candidateKey: string) {
-    await verifyDemoKey(candidateKey)
-    setStoredDemoKey(candidateKey)
-    setCurrentUser({
-      subject: 'demo',
-      email: 'demo@auditpulse.local',
-      name: 'Demo Key',
-      picture: '',
-      auth_type: 'demo_key',
-    })
-    setAuthError(null)
-    setAuthenticated(true)
-  }
-
   function handleGoogleSession(session: AuthSessionResponse) {
-    setStoredDemoKey(session.access_token)
+    setStoredSessionToken(session.access_token)
     setCurrentUser(session.user)
     setAuthError(null)
     setAuthenticated(true)
@@ -157,7 +142,7 @@ export default function App() {
     void logoutSession().catch(() => {
       // Session storage is always cleared even if backend logout fails.
     })
-    clearStoredDemoKey()
+    clearStoredSessionToken()
     setAuthenticated(false)
     setCurrentUser(null)
     setDashboard(null)
@@ -217,7 +202,6 @@ export default function App() {
   if (!authenticated) {
     return (
       <DemoAccessScreen
-        onUnlockDemoKey={handleUnlockDemoKey}
         onGoogleSession={handleGoogleSession}
         initialError={authError}
       />
@@ -245,9 +229,7 @@ export default function App() {
                 title={currentUser.email}
               >
                 <User className="w-3.5 h-3.5 text-amber" />
-                {currentUser.auth_type === 'google'
-                  ? currentUser.email
-                  : 'Demo Key'}
+                {currentUser.email}
               </span>
             )}
             <button

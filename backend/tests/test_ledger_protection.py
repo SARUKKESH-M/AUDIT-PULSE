@@ -1,22 +1,46 @@
 """Regression tests for tamper endpoint protection and ledger shutdown lifecycle."""
 
+from datetime import datetime, timedelta, timezone
+
 from fastapi.testclient import TestClient
 import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.ledger import get_ledger
 from app.main import app, lifespan
+from app.services import auth_service
 
 
-def test_tamper_endpoint_blocked_in_production(
+async def test_tamper_endpoint_blocked_in_production(
+    db_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """POST /ledger/tamper/{seq} returns 403 and leaves ledger intact in production."""
     ledger = get_ledger()
     ledger.append("check", "c-prod-0", {"status": "pass"})
     monkeypatch.setattr(settings, "environment", "production")
-    monkeypatch.setattr(settings, "demo_api_key", "test-demo-key")
-    auth_headers = {"Authorization": "Bearer test-demo-key"}
+    monkeypatch.setattr(
+        settings,
+        "google_client_id",
+        "google-client-123.apps.googleusercontent.com",
+    )
+    monkeypatch.setattr(
+        settings,
+        "session_secret",
+        "synthetic-32-plus-byte-session-secret-value",
+    )
+    token, _ = await auth_service.create_user_session(
+        db_session,
+        auth_service.GoogleIdentity(
+            subject="ledger-test-sub",
+            email="ledger@example.com",
+            name="Ledger Test",
+            picture="",
+            expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+        ),
+    )
+    auth_headers = {"Authorization": f"Bearer {token}"}
 
     client = TestClient(app)
     response = client.post("/ledger/tamper/0", headers=auth_headers)

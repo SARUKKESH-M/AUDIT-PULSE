@@ -122,7 +122,7 @@ A React + TypeScript + Tailwind single-page dashboard loading from `GET /dashboa
 
 ## 4. Data model
 
-Seven tables (SQLAlchemy 2.0 async, SQLite):
+Ten tables (SQLAlchemy 2.0 async, SQLite):
 - `frameworks` — compliance frameworks (`ISO27001`, `DPDP2023`)
 - `controls` — controls per framework, with `evidence_spec` JSON
 - `control_mappings` — cross-framework equivalences
@@ -130,6 +130,9 @@ Seven tables (SQLAlchemy 2.0 async, SQLite):
 - `checks` — pass/fail evaluations, linked to evidence and `ledger_seq`
 - `risk_scores` — risk assessments for failed/errored checks
 - `approvals` — human decisions, linked to `ledger_seq`
+- `user_sessions` — persisted HMAC session metadata, UTC expiry, and revocation status
+- `auth_nonces` — single-use server-issued nonces for Google Identity Services login
+- `redeemed_google_tokens` — SHA-256 digests of redeemed Google ID tokens for replay defense
 
 All datetime fields use Python-side UTC (`datetime.now(timezone.utc)`). JSON columns (`evidence_spec`, `raw`) use SQLAlchemy `JSON` for SQLite/Postgres portability.
 
@@ -140,9 +143,9 @@ All datetime fields use Python-side UTC (`datetime.now(timezone.utc)`). JSON col
 - **Human-in-the-loop**: the evaluator proposes findings; a human approves or rejects. No auto-certification.
 - **Content hashing**: evidence artifacts are SHA-256 hashed.
 - **Self-contained audit**: the ledger JSONL file is independently verifiable without the SQL database.
-- **API & configuration hardening**: `Settings` enforces the `AUDITPULSE_` prefix and rejects wildcard (`"*"`) CORS origins; `_read_yaml()` enforces canonical containment within `backend/app/rules/`; `unhandled_exception_handler` sanitizes `500` responses outside development and redacts tokens (`github_token`, `demo_api_key`, `ghp_`, `github_pat_`, `Bearer`) in server logs; `SecurityHeadersMiddleware` sets `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Referrer-Policy: strict-origin-when-cross-origin`.
-- **Controlled demo access layer**: Outside development, `DemoAccessMiddleware` fails closed when `AUDITPULSE_DEMO_API_KEY` is unset, hides `/docs`, `/redoc`, and `/openapi.json` (`404`), keeps `GET /health` and CORS `OPTIONS` preflight accessible, and verifies `Authorization: Bearer <key>` via `hmac.compare_digest`. On the frontend, the user manually enters the demo key (`sessionStorage` only).
-- **Known security & persistence boundaries**: Shared demo-key protection is for a controlled hackathon demonstration only — it is **not** full authentication/RBAC or multi-user production security, and no confidential customer data should be placed in the public demo. Signed GitHub webhooks are not implemented. Additionally, Render Free uses ephemeral disk storage, so SQLite (`auditpulse.db`) and JSONL ledger (`ledger.jsonl`) data can reset after service restarts or spin-down.
+- **API & configuration hardening**: `Settings` enforces the `AUDITPULSE_` prefix and rejects wildcard (`"*"`) CORS origins; `_read_yaml()` enforces canonical containment within `backend/app/rules/`; `unhandled_exception_handler` sanitizes `500` responses outside development and redacts tokens (`github_token`, `session_secret`, `ghp_`, `github_pat_`, `Bearer`) in server logs; `SecurityHeadersMiddleware` sets `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Referrer-Policy: strict-origin-when-cross-origin`.
+- **Google-only session authentication**: Outside development, `SessionAuthMiddleware` fails closed when `AUDITPULSE_GOOGLE_CLIENT_ID` or a strong `AUDITPULSE_SESSION_SECRET` (`>= 32` random bytes) is unset, hides `/docs`, `/redoc`, and `/openapi.json` (`404`), keeps `GET /health`, `GET /auth/google/nonce`, `POST /auth/google`, and CORS `OPTIONS` preflight accessible, verifies Google ID tokens server-side (`google-auth`) with atomic single-use nonces and SHA-256 replay tracking, and validates HMAC-SHA256 `UserSession` Bearer tokens via `hmac.compare_digest` + DB revocation checks. The frontend uses Google Identity Services (`VITE_GOOGLE_CLIENT_ID`) and keeps only the AuditPulse session token in `sessionStorage`.
+- **Known security & persistence boundaries**: All signed-in Google accounts currently share the same workspace permissions (fine-grained RBAC / multi-tenant isolation is future work). Signed GitHub webhooks are not implemented. Additionally, Render Free uses ephemeral disk storage, so SQLite (`auditpulse.db`) and JSONL ledger (`ledger.jsonl`) data can reset after service restarts or spin-down.
 
 ## 6. Standards referenced
 

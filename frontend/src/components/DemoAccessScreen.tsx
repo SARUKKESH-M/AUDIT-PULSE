@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { KeyRound, Loader2, ShieldCheck, XCircle } from 'lucide-react'
+import { Loader2, ShieldCheck, XCircle } from 'lucide-react'
 import {
   fetchGoogleNonce,
   getGoogleClientId,
@@ -9,8 +9,7 @@ import {
 } from '../api'
 import type { AuthSessionResponse } from '../types'
 
-interface DemoAccessScreenProps {
-  onUnlockDemoKey: (key: string) => Promise<void>
+interface LoginScreenProps {
   onGoogleSession: (session: AuthSessionResponse) => void
   initialError?: string | null
 }
@@ -30,12 +29,9 @@ async function waitForGsi(
 }
 
 export default function DemoAccessScreen({
-  onUnlockDemoKey,
   onGoogleSession,
   initialError = null,
-}: DemoAccessScreenProps) {
-  const [keyInput, setKeyInput] = useState('')
-  const [submittingKey, setSubmittingKey] = useState(false)
+}: LoginScreenProps) {
   const [googleLoading, setGoogleLoading] = useState(false)
   const [showGoogleFallbackBtn, setShowGoogleFallbackBtn] = useState(false)
   const [error, setError] = useState<string | null>(initialError)
@@ -109,14 +105,14 @@ export default function DemoAccessScreen({
   }, [showGoogleFallbackBtn])
 
   async function handleGoogleSignIn() {
-    if (signInRequestInFlightRef.current || googleLoading || submittingKey) {
+    if (signInRequestInFlightRef.current || googleLoading) {
       return
     }
 
     const clientId = getGoogleClientId()
     if (!clientId) {
       setError(
-        'Google Sign-In is not configured (VITE_GOOGLE_CLIENT_ID missing). Use the temporary demo key below if available.'
+        'Google Sign-In is not configured (VITE_GOOGLE_CLIENT_ID missing). Please contact the administrator.'
       )
       return
     }
@@ -250,33 +246,6 @@ export default function DemoAccessScreen({
     }
   }
 
-  async function handleDemoKeySubmit(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const trimmed = keyInput.trim()
-    if (!trimmed) {
-      setError('Please enter the demo access key.')
-      return
-    }
-
-    setSubmittingKey(true)
-    setError(null)
-    try {
-      await onUnlockDemoKey(trimmed)
-    } catch (err) {
-      if (err instanceof UnauthorizedError) {
-        setError('Invalid demo access key. Please verify the key and try again.')
-      } else {
-        setError(
-          err instanceof Error
-            ? err.message
-            : 'Unable to verify demo access key.'
-        )
-      }
-    } finally {
-      setSubmittingKey(false)
-    }
-  }
-
   return (
     <div className="min-h-screen bg-cream text-navy flex items-center justify-center px-4 sm:px-6 py-10">
       <div className="w-full max-w-md bg-paper rounded-lg shadow-sm border border-edge p-6 sm:p-8 space-y-6">
@@ -287,7 +256,7 @@ export default function DemoAccessScreen({
               AuditPulse
             </h1>
             <p className="text-sm text-muted">
-              Protected Hackathon Demo Access
+              Continuous GRC Platform
             </p>
           </div>
         </div>
@@ -313,7 +282,7 @@ export default function DemoAccessScreen({
           <button
             type="button"
             onClick={() => void handleGoogleSignIn()}
-            disabled={googleLoading || submittingKey}
+            disabled={googleLoading}
             className="w-full inline-flex items-center justify-center gap-2.5 px-4 py-2.5 rounded border border-edge bg-cream text-navy text-sm font-semibold hover:border-amber disabled:opacity-50"
           >
             {googleLoading ? (
@@ -338,48 +307,8 @@ export default function DemoAccessScreen({
           )}
         </div>
 
-        <div className="relative flex items-center py-1">
-          <div className="flex-grow border-t border-edge" />
-          <span className="px-3 text-xs text-muted uppercase tracking-wide">
-            Or temporary demo key
-          </span>
-          <div className="flex-grow border-t border-edge" />
-        </div>
-
-        <form onSubmit={(e) => void handleDemoKeySubmit(e)} className="space-y-4">
-          <div>
-            <label
-              htmlFor="demo-access-key"
-              className="block text-xs font-semibold uppercase tracking-wide text-muted mb-1.5"
-            >
-              Demo Access Key
-            </label>
-            <div className="relative">
-              <KeyRound className="w-4 h-4 text-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                id="demo-access-key"
-                type="password"
-                value={keyInput}
-                onChange={(e) => setKeyInput(e.target.value)}
-                placeholder="Enter demo access key"
-                autoComplete="off"
-                className="w-full pl-9 pr-3 py-2 rounded border border-edge bg-cream text-navy text-sm focus:outline-none focus:border-amber"
-              />
-            </div>
-          </div>
-
-          <button
-            type="submit"
-            disabled={submittingKey || googleLoading}
-            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded bg-amber text-white text-sm font-semibold hover:bg-amber/90 disabled:opacity-50"
-          >
-            {submittingKey && <Loader2 className="w-4 h-4 animate-spin" />}
-            {submittingKey ? 'Verifying...' : 'Unlock Demo'}
-          </button>
-        </form>
-
         <p className="text-xs text-muted border-t border-edge pt-4">
-          Controlled demo environment only — do not upload confidential data.
+          Sign in with a verified Google account to access AuditPulse.
         </p>
       </div>
     </div>

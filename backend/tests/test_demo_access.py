@@ -1,5 +1,6 @@
-"""Regression tests for shared demo access key protection in production."""
+"""Regression tests for production Google-session access control and hardening."""
 
+from datetime import datetime, timedelta, timezone
 import hmac
 import logging
 
@@ -10,33 +11,56 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, settings
 from app.main import app, lifespan
+from app.services import auth_service
 
 
-async def test_valid_demo_key_accepted_in_production(
+def _configure_prod_auth(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    session_secret: str = "synthetic-32-plus-byte-session-secret-value",
+) -> None:
+    """Configure valid production Google authentication settings."""
+    monkeypatch.setattr(settings, "environment", "production")
+    monkeypatch.setattr(
+        settings,
+        "google_client_id",
+        "google-client-123.apps.googleusercontent.com",
+    )
+    monkeypatch.setattr(settings, "session_secret", session_secret)
+
+
+async def test_valid_google_session_accepted_in_production(
     db_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Valid Authorization: Bearer <key> grants access to protected API routes."""
-    assert db_session is not None
-    monkeypatch.setattr(settings, "environment", "production")
-    monkeypatch.setattr(settings, "demo_api_key", "synthetic-demo-key-123")
+    """Valid signed application session Bearer token grants access to protected routes."""
+    _configure_prod_auth(monkeypatch)
+    token, _ = await auth_service.create_user_session(
+        db_session,
+        auth_service.GoogleIdentity(
+            subject="prod-sub-1",
+            email="auditor@example.com",
+            name="Auditor",
+            picture="",
+            expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+        ),
+    )
 
     client = TestClient(app)
-    headers = {"Authorization": "Bearer synthetic-demo-key-123"}
+    headers = {"Authorization": f"Bearer {token}"}
 
-    for path in ("/frameworks", "/dashboard", "/ledger/verify"):
+    for path in ("/frameworks", "/dashboard", "/ledger/verify", "/auth/me"):
         response = client.get(path, headers=headers)
         assert response.status_code == 200
 
 
-async def test_missing_demo_key_rejected_with_401(
+async def test_missing_bearer_token_rejected_with_401(
     db_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Protected routes return HTTP 401 when Authorization header is absent."""
     assert db_session is not None
-    monkeypatch.setattr(settings, "environment", "production")
-    monkeypatch.setattr(settings, "demo_api_key", "synthetic-demo-key-123")
+    _configure_prod_auth(monkeypatch)
 
     client = TestClient(app)
     origin = "http://localhost:5173"
@@ -48,23 +72,24 @@ async def test_missing_demo_key_rejected_with_401(
     assert response.headers.get("x-content-type-options") == "nosniff"
     assert response.json() == {
         "error": "Unauthorized",
-        "detail": "Valid demo access key required.",
+        "detail": "Valid authentication credentials required.",
         "status_code": 401,
     }
 
 
-async def test_incorrect_key_and_github_token_rejected_with_401(
+async def test_legacy_demo_key_and_github_token_rejected_with_401(
     db_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Incorrect keys, malformed headers, and AUDITPULSE_GITHUB_TOKEN are rejected."""
+    """Legacy static demo keys, malformed headers, and GitHub tokens are rejected."""
     assert db_session is not None
-    monkeypatch.setattr(settings, "environment", "production")
-    monkeypatch.setattr(settings, "demo_api_key", "synthetic-demo-key-123")
+    _configure_prod_auth(monkeypatch)
+    monkeypatch.setenv("AUDITPULSE_DEMO_API_KEY", "retired-shared-demo-key")
     monkeypatch.setattr(settings, "github_token", "synthetic-gh-pat-456")
 
     client = TestClient(app)
     bad_headers = (
+        {"Authorization": "Bearer retired-shared-demo-key"},
         {"Authorization": "Bearer wrong-key"},
         {"Authorization": "Bearer synthetic-gh-pat-456"},
         {"Authorization": "Basic c29tZXRoaW5n"},
@@ -73,15 +98,14 @@ async def test_incorrect_key_and_github_token_rejected_with_401(
     for headers in bad_headers:
         response = client.get("/frameworks", headers=headers)
         assert response.status_code == 401
-        assert "synthetic-demo-key-123" not in response.text
+        assert "synthetic-32-plus-byte-session-secret-value" not in response.text
 
 
-def test_constant_time_compare_digest_invoked(
+def test_constant_time_compare_digest_invoked_on_session_signature(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Token verification uses hmac.compare_digest rather than plain ==."""
-    monkeypatch.setattr(settings, "environment", "production")
-    monkeypatch.setattr(settings, "demo_api_key", "constant-time-secret")
+    """Session signature verification uses hmac.compare_digest rather than plain ==."""
+    _configure_prod_auth(monkeypatch)
 
     calls: list[tuple[bytes, bytes]] = []
     real_compare = hmac.compare_digest
@@ -95,19 +119,20 @@ def test_constant_time_compare_digest_invoked(
     client = TestClient(app)
     resp = client.get(
         "/frameworks",
-        headers={"Authorization": "Bearer wrong-attempt"},
+        headers={"Authorization": "Bearer eyJzaWQiOiJzMSJ9.wrongSigSegment123"},
     )
     assert resp.status_code == 401
     assert len(calls) == 1
-    assert calls[0] == (b"wrong-attempt", b"constant-time-secret")
+    assert calls[0][0] == b"wrongSigSegment123"
 
 
-def test_health_endpoint_remains_public_in_production(
+def test_health_and_google_auth_endpoints_public_in_production(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """GET /health stays public in production for Render health probes."""
     monkeypatch.setattr(settings, "environment", "production")
-    monkeypatch.setattr(settings, "demo_api_key", "")
+    monkeypatch.setattr(settings, "google_client_id", "")
+    monkeypatch.setattr(settings, "session_secret", "")
 
     client = TestClient(app)
     response = client.get("/health")
@@ -119,8 +144,7 @@ def test_cors_preflight_allows_authorization_and_rejects_wildcard(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """OPTIONS preflight works with Authorization header; wildcard origins fail."""
-    monkeypatch.setattr(settings, "environment", "production")
-    monkeypatch.setattr(settings, "demo_api_key", "synthetic-demo-key-123")
+    _configure_prod_auth(monkeypatch)
 
     client = TestClient(app)
     origin = "http://localhost:5173"
@@ -141,15 +165,25 @@ def test_cors_preflight_allows_authorization_and_rejects_wildcard(
         Settings(_env_file=None, cors_origins=["*"])
 
 
-def test_production_docs_endpoints_not_exposed(
+async def test_production_docs_endpoints_not_exposed(
+    db_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """/docs, /redoc, and /openapi.json return 404 in production even with key."""
-    monkeypatch.setattr(settings, "environment", "production")
-    monkeypatch.setattr(settings, "demo_api_key", "synthetic-demo-key-123")
+    """/docs, /redoc, and /openapi.json return 404 in production even when signed in."""
+    _configure_prod_auth(monkeypatch)
+    token, _ = await auth_service.create_user_session(
+        db_session,
+        auth_service.GoogleIdentity(
+            subject="docs-sub-1",
+            email="docs@example.com",
+            name="Docs Check",
+            picture="",
+            expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+        ),
+    )
 
     client = TestClient(app)
-    headers = {"Authorization": "Bearer synthetic-demo-key-123"}
+    headers = {"Authorization": f"Bearer {token}"}
 
     for doc_path in ("/docs", "/redoc", "/openapi.json"):
         unauth_resp = client.get(doc_path)
@@ -158,14 +192,15 @@ def test_production_docs_endpoints_not_exposed(
         assert auth_resp.status_code == 404
 
 
-async def test_missing_production_demo_key_fails_closed(
+async def test_missing_production_google_auth_fails_closed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Production refuses startup and rejects protected requests if key is empty."""
+    """Production refuses startup and rejects protected requests if Google auth is unset."""
     monkeypatch.setattr(settings, "environment", "production")
-    monkeypatch.setattr(settings, "demo_api_key", "   ")
+    monkeypatch.setattr(settings, "google_client_id", "   ")
+    monkeypatch.setattr(settings, "session_secret", "   ")
 
-    with pytest.raises(RuntimeError, match="AUDITPULSE_DEMO_API_KEY"):
+    with pytest.raises(RuntimeError, match="AUDITPULSE_GOOGLE_CLIENT_ID"):
         async with lifespan(app):
             pass
 
@@ -174,41 +209,50 @@ async def test_missing_production_demo_key_fails_closed(
     assert resp.status_code == 401
 
 
-async def test_development_mode_keeps_routes_accessible_without_key(
+async def test_development_mode_keeps_routes_accessible_without_token(
     db_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Local development preserves unauthenticated access to API and /docs."""
     assert db_session is not None
     monkeypatch.setattr(settings, "environment", "development")
-    monkeypatch.setattr(settings, "demo_api_key", "")
+    monkeypatch.setattr(settings, "google_client_id", "")
+    monkeypatch.setattr(settings, "session_secret", "")
 
     client = TestClient(app)
     assert client.get("/frameworks").status_code == 200
     assert client.get("/docs").status_code == 200
 
 
-async def test_demo_key_redacted_from_server_logs(
+async def test_session_secret_redacted_from_server_logs(
     db_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Configured demo key is scrubbed from unhandled exception logs."""
-    assert db_session is not None
-    demo_key = "super-sensitive-demo-access-key"
-    monkeypatch.setattr(settings, "environment", "production")
-    monkeypatch.setattr(settings, "demo_api_key", demo_key)
+    """Configured session_secret is scrubbed from unhandled exception logs."""
+    secret = "super-sensitive-32-plus-byte-session-secret"
+    _configure_prod_auth(monkeypatch, session_secret=secret)
+    token, _ = await auth_service.create_user_session(
+        db_session,
+        auth_service.GoogleIdentity(
+            subject="redact-sub-1",
+            email="redact@example.com",
+            name="Redact Check",
+            picture="",
+            expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+        ),
+    )
 
     async def _boom(_session: AsyncSession) -> dict[str, object]:
-        raise RuntimeError(f"failed while handling {demo_key}")
+        raise RuntimeError(f"failed while handling {secret}")
 
     monkeypatch.setattr("app.main.gather_dashboard", _boom)
     caplog.set_level(logging.ERROR, logger="auditpulse.api")
 
     client = TestClient(app, raise_server_exceptions=False)
-    resp = client.get("/dashboard", headers={"Authorization": f"Bearer {demo_key}"})
+    resp = client.get("/dashboard", headers={"Authorization": f"Bearer {token}"})
 
     assert resp.status_code == 500
-    assert demo_key not in resp.text
-    assert demo_key not in caplog.text
+    assert secret not in resp.text
+    assert secret not in caplog.text
     assert "[REDACTED]" in caplog.text

@@ -107,8 +107,6 @@ def _redact_secrets(message: str) -> str:
     sanitized = _SECRET_PATTERN.sub("[REDACTED]", message)
     if settings.github_token:
         sanitized = sanitized.replace(settings.github_token, "[REDACTED]")
-    if settings.demo_api_key:
-        sanitized = sanitized.replace(settings.demo_api_key, "[REDACTED]")
     if settings.session_secret:
         sanitized = sanitized.replace(settings.session_secret, "[REDACTED]")
     return sanitized
@@ -140,8 +138,8 @@ async def _require_authenticated_principal(
         ) from exc
 
 
-class DemoAccessMiddleware:
-    """Enforce session or shared demo Bearer key and hide API docs outside dev."""
+class SessionAuthMiddleware:
+    """Enforce signed Google session Bearer auth and hide API docs outside dev."""
 
     def __init__(self, asgi_app: ASGIApp) -> None:
         self.app = asgi_app
@@ -186,16 +184,11 @@ class DemoAccessMiddleware:
             async with async_session_maker() as db:
                 principal = await authenticate_bearer_token(auth_header, db)
         except AuthVerificationError:
-            detail = (
-                "Valid authentication credentials required."
-                if settings.google_client_id.strip()
-                else "Valid demo access key required."
-            )
             response = JSONResponse(
                 status_code=401,
                 content=ErrorResponse(
                     error="Unauthorized",
-                    detail=detail,
+                    detail="Valid authentication credentials required.",
                     status_code=401,
                 ).model_dump(),
                 headers={"WWW-Authenticate": "Bearer"},
@@ -237,21 +230,14 @@ class SecurityHeadersMiddleware:
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """Manage application startup and shutdown lifecycle."""
     if not _is_development():
-        has_demo = bool(settings.demo_api_key.strip())
         has_google_id = bool(settings.google_client_id.strip())
         has_session_secret = bool(settings.session_secret.strip())
-        if has_google_id != has_session_secret:
+        if not has_google_id or not has_session_secret:
             raise RuntimeError(
                 "Both AUDITPULSE_GOOGLE_CLIENT_ID and AUDITPULSE_SESSION_SECRET "
-                "must be set together in production."
+                "must be set in production."
             )
-        has_google = has_google_id and has_session_secret
-        if has_google:
-            validate_session_secret_strength(settings.session_secret)
-        if not has_demo and not has_google:
-            raise RuntimeError(
-                "AUDITPULSE_DEMO_API_KEY or Google authentication must be set in production."
-            )
+        validate_session_secret_strength(settings.session_secret)
     await init_db()
     async with async_session_maker() as session:
         result = await session.execute(select(Framework))
@@ -277,7 +263,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-app.add_middleware(DemoAccessMiddleware)
+app.add_middleware(SessionAuthMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,

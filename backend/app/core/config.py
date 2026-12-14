@@ -34,7 +34,6 @@ class Settings(BaseSettings):
     environment: str = "development"
     database_url: str = f"sqlite+aiosqlite:///{(DATA_DIR / 'auditpulse.db').as_posix()}"
     github_token: str = Field(default="", repr=False)
-    demo_api_key: str = Field(default="", repr=False)
     google_client_id: str = ""
     session_secret: str = Field(default="", repr=False)
     session_ttl_seconds: int = 28800

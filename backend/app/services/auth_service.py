@@ -504,7 +504,7 @@ async def authenticate_bearer_token(
     auth_header: str,
     db: AsyncSession,
 ) -> AuthenticatedPrincipal:
-    """Authenticate either a legacy demo Bearer key or a signed user session token."""
+    """Authenticate a server-signed Google application session Bearer token."""
     if not auth_header or not auth_header.isascii():
         raise AuthVerificationError("Invalid or missing authorization header.")
 
@@ -513,25 +513,4 @@ async def authenticate_bearer_token(
     if scheme.lower() != "bearer" or not token:
         raise AuthVerificationError("Invalid authorization scheme.")
 
-    expected_demo = settings.demo_api_key.strip()
-    if expected_demo:
-        try:
-            demo_bytes = expected_demo.encode("utf-8")
-            token_bytes = token.encode("ascii")
-        except UnicodeEncodeError as exc:
-            raise AuthVerificationError("Malformed authorization token.") from exc
-        if hmac.compare_digest(token_bytes, demo_bytes):
-            return AuthenticatedPrincipal(
-                auth_type="demo_key",
-                session_id=None,
-                subject="demo",
-                email="demo@auditpulse.local",
-                name="Demo Reviewer",
-                picture="",
-                expires_at=None,
-            )
-
-    if settings.session_secret.strip():
-        return await verify_session_token(token, db)
-
-    raise AuthVerificationError("Valid authentication credentials required.")
+    return await verify_session_token(token, db)

@@ -36,7 +36,6 @@ def _configure_prod(monkeypatch: pytest.MonkeyPatch) -> None:
         "session_secret",
         "synthetic-32-plus-byte-session-secret-value",
     )
-    monkeypatch.setattr(settings, "demo_api_key", "")
 
 
 def _claims(nonce: str) -> dict[str, Any]:
@@ -299,7 +298,6 @@ async def test_session_secret_minimum_strength_enforced_in_config_and_startup(
         monkeypatch.setattr(settings, "environment", "production")
         monkeypatch.setattr(settings, "google_client_id", "cid-123")
         monkeypatch.setattr(settings, "session_secret", weak)
-        monkeypatch.setattr(settings, "demo_api_key", "")
         with pytest.raises(auth_service.AuthConfigurationError) as boot_exc:
             async with lifespan(app):
                 pass

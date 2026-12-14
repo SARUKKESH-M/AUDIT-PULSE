@@ -1,5 +1,6 @@
 """Regression tests for production error sanitization and security response headers."""
 
+from datetime import datetime, timedelta, timezone
 import logging
 
 from fastapi.testclient import TestClient
@@ -8,6 +9,36 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.main import app
+from app.services import auth_service
+
+
+async def _create_prod_auth_headers(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> dict[str, str]:
+    """Configure production Google auth settings and issue a test session header."""
+    monkeypatch.setattr(settings, "environment", "production")
+    monkeypatch.setattr(
+        settings,
+        "google_client_id",
+        "google-client-123.apps.googleusercontent.com",
+    )
+    monkeypatch.setattr(
+        settings,
+        "session_secret",
+        "synthetic-32-plus-byte-session-secret-value",
+    )
+    token, _ = await auth_service.create_user_session(
+        db_session,
+        auth_service.GoogleIdentity(
+            subject="api-sec-sub",
+            email="apisec@example.com",
+            name="API Sec",
+            picture="",
+            expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+        ),
+    )
+    return {"Authorization": f"Bearer {token}"}
 
 
 def _assert_security_headers(headers: dict[str, str] | object) -> None:
@@ -27,9 +58,8 @@ async def test_production_exception_sanitized_and_logs_redacted(
     assert db_session is not None
     secret_token = "synthetic-test-token-value"
     fake_ghp = "ghp_ExampleFakeToken1234567890"
-    monkeypatch.setattr(settings, "environment", "production")
+    auth_headers = await _create_prod_auth_headers(db_session, monkeypatch)
     monkeypatch.setattr(settings, "github_token", secret_token)
-    monkeypatch.setattr(settings, "demo_api_key", "test-demo-key")
 
     async def _boom(_session: AsyncSession) -> dict[str, object]:
         raise RuntimeError(
@@ -43,7 +73,7 @@ async def test_production_exception_sanitized_and_logs_redacted(
     client = TestClient(app, raise_server_exceptions=False)
     response = client.get(
         "/dashboard",
-        headers={"Authorization": "Bearer test-demo-key"},
+        headers=auth_headers,
     )
 
     assert response.status_code == 500
@@ -99,10 +129,7 @@ async def test_http_and_validation_errors_preserved_in_production(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Production sanitization does not break HTTPException or 422 validation errors."""
-    assert db_session is not None
-    monkeypatch.setattr(settings, "environment", "production")
-    monkeypatch.setattr(settings, "demo_api_key", "test-demo-key")
-    auth_headers = {"Authorization": "Bearer test-demo-key"}
+    auth_headers = await _create_prod_auth_headers(db_session, monkeypatch)
     client = TestClient(app)
 
     not_found_resp = client.post(

@@ -16,7 +16,7 @@ const API_BASE =
     ? import.meta.env.VITE_API_URL
     : 'http://localhost:8000'
 
-export const DEMO_KEY_STORAGE_KEY = 'auditpulse_demo_key'
+export const SESSION_TOKEN_STORAGE_KEY = 'auditpulse_session_token'
 
 export function getGoogleClientId(): string {
   return (import.meta.env.VITE_GOOGLE_CLIENT_ID ?? '').trim()
@@ -47,9 +47,9 @@ export class UnauthorizedError extends Error {
   }
 }
 
-export function getStoredDemoKey(): string | null {
+export function getStoredSessionToken(): string | null {
   try {
-    const raw = window.sessionStorage.getItem(DEMO_KEY_STORAGE_KEY)
+    const raw = window.sessionStorage.getItem(SESSION_TOKEN_STORAGE_KEY)
     const trimmed = raw?.trim() ?? ''
     return trimmed ? trimmed : null
   } catch {
@@ -57,12 +57,12 @@ export function getStoredDemoKey(): string | null {
   }
 }
 
-export function setStoredDemoKey(key: string): void {
-  window.sessionStorage.setItem(DEMO_KEY_STORAGE_KEY, key.trim())
+export function setStoredSessionToken(token: string): void {
+  window.sessionStorage.setItem(SESSION_TOKEN_STORAGE_KEY, token.trim())
 }
 
-export function clearStoredDemoKey(): void {
-  window.sessionStorage.removeItem(DEMO_KEY_STORAGE_KEY)
+export function clearStoredSessionToken(): void {
+  window.sessionStorage.removeItem(SESSION_TOKEN_STORAGE_KEY)
 }
 
 interface ApiErrorBody {
@@ -77,7 +77,7 @@ async function apiFetch<T>(
   skipAuth?: boolean
 ): Promise<T> {
   const url = API_BASE ? `${API_BASE}${path}` : `/api${path}`
-  const token = skipAuth ? null : overrideKey?.trim() || getStoredDemoKey()
+  const token = skipAuth ? null : overrideKey?.trim() || getStoredSessionToken()
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -142,10 +142,6 @@ export async function getCurrentUser(): Promise<AuthUser> {
 
 export async function logoutSession(): Promise<LogoutResponse> {
   return apiFetch<LogoutResponse>('/auth/logout', { method: 'POST' })
-}
-
-export async function verifyDemoKey(candidateKey: string): Promise<void> {
-  await apiFetch<unknown[]>('/frameworks', undefined, candidateKey)
 }
 
 export async function getDashboard(): Promise<Dashboard> {

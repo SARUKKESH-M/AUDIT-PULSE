@@ -28,13 +28,11 @@ def _configure_prod_google(
     *,
     client_id: str = "google-client-123.apps.googleusercontent.com",
     session_secret: str = "synthetic-session-signing-secret-value",
-    demo_api_key: str = "",
 ) -> None:
     """Configure isolated production Google auth settings without real secrets."""
     monkeypatch.setattr(settings, "environment", "production")
     monkeypatch.setattr(settings, "google_client_id", client_id)
     monkeypatch.setattr(settings, "session_secret", session_secret)
-    monkeypatch.setattr(settings, "demo_api_key", demo_api_key)
     monkeypatch.setattr(settings, "session_ttl_seconds", 3600)
 
 
@@ -311,13 +309,14 @@ async def test_google_login_rate_limiting(
     assert int(limited.headers.get("retry-after", "0")) >= 1
 
 
-async def test_shared_demo_key_and_health_and_preflight_remain_working(
+async def test_legacy_demo_key_rejected_while_health_and_preflight_work(
     db_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Legacy demo key, GET /health, and CORS OPTIONS stay functional alongside Google auth."""
+    """Legacy static demo keys are rejected; /health and CORS OPTIONS stay accessible."""
     assert db_session is not None
-    _configure_prod_google(monkeypatch, demo_api_key="legacy-migration-key")
+    _configure_prod_google(monkeypatch)
+    monkeypatch.setenv("AUDITPULSE_DEMO_API_KEY", "retired-static-demo-key")
 
     client = TestClient(app)
     assert client.get("/health").status_code == 200
@@ -333,11 +332,10 @@ async def test_shared_demo_key_and_health_and_preflight_remain_working(
     )
     assert preflight.status_code == 200
 
-    demo_headers = {"Authorization": "Bearer legacy-migration-key"}
-    assert client.get("/frameworks", headers=demo_headers).status_code == 200
-    me_demo = client.get("/auth/me", headers=demo_headers)
-    assert me_demo.status_code == 200
-    assert me_demo.json()["auth_type"] == "demo_key"
+    legacy_headers = {"Authorization": "Bearer retired-static-demo-key"}
+    assert client.get("/frameworks", headers=legacy_headers).status_code == 401
+    assert client.get("/auth/me", headers=legacy_headers).status_code == 401
+    assert client.get("/dashboard", headers=legacy_headers).status_code == 401
 
 
 async def test_session_secret_redacted_in_logs_and_settings_validation(
@@ -346,9 +344,18 @@ async def test_session_secret_redacted_in_logs_and_settings_validation(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """AUDITPULSE_SESSION_SECRET is scrubbed from logs and validated positive TTL."""
-    assert db_session is not None
     secret = "synthetic-session-secret-never-leak"
-    _configure_prod_google(monkeypatch, session_secret=secret, demo_api_key="k1")
+    _configure_prod_google(monkeypatch, session_secret=secret)
+    token, _ = await auth_service.create_user_session(
+        db_session,
+        auth_service.GoogleIdentity(
+            subject="log-sub-1",
+            email="logs@example.com",
+            name="Log Tester",
+            picture="",
+            expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+        ),
+    )
 
     async def _boom(_session: AsyncSession) -> dict[str, object]:
         raise RuntimeError(f"boom with {secret}")
@@ -357,7 +364,7 @@ async def test_session_secret_redacted_in_logs_and_settings_validation(
     caplog.set_level(logging.ERROR, logger="auditpulse.api")
 
     client = TestClient(app, raise_server_exceptions=False)
-    resp = client.get("/dashboard", headers={"Authorization": "Bearer k1"})
+    resp = client.get("/dashboard", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 500
     assert secret not in resp.text
     assert secret not in caplog.text

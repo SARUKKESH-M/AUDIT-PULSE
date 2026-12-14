@@ -186,16 +186,21 @@ All backend settings use the `AUDITPULSE_` prefix (defined in [backend/app/core/
 
 | Variable | Default | Description |
 |---|---|---|
-| `AUDITPULSE_ENVIRONMENT` | `"development"` | Runtime mode. `"production"` enforces `AUDITPULSE_DEMO_API_KEY`, disables `/docs`, `/redoc`, `/openapi.json`, blocks `POST /ledger/tamper/{seq}` (`403`), and sanitizes `500` responses |
+| `AUDITPULSE_ENVIRONMENT` | `"development"` | Runtime mode. `"production"` enforces Google OAuth + signed session authentication, disables `/docs`, `/redoc`, `/openapi.json`, blocks `POST /ledger/tamper/{seq}` (`403`), and sanitizes `500` responses |
 | `AUDITPULSE_DATABASE_URL` | `sqlite+aiosqlite:///<backend/data>/auditpulse.db` | Async SQLAlchemy database URL |
-| `AUDITPULSE_GITHUB_TOKEN` | `""` | Optional GitHub token; empty runs deterministic mock collection (never used as an access key) |
-| `AUDITPULSE_DEMO_API_KEY` | `""` | Shared Bearer demo access key; **required** (fail-closed) when `AUDITPULSE_ENVIRONMENT=production` |
+| `AUDITPULSE_GITHUB_TOKEN` | `""` | Optional GitHub token; empty runs deterministic mock collection |
+| `AUDITPULSE_GOOGLE_CLIENT_ID` | `""` | Google OAuth 2.0 Web Client ID for Google ID-token `aud` verification; **required** when `AUDITPULSE_ENVIRONMENT=production` |
+| `AUDITPULSE_SESSION_SECRET` | `""` | Server-only secret (`>= 32` random bytes, `>= 8` unique bytes) for HMAC-SHA256 session tokens; **required** (fail-closed) when `AUDITPULSE_ENVIRONMENT=production` |
+| `AUDITPULSE_SESSION_TTL_SECONDS` | `28800` | Signed application session lifetime in seconds (8 hours default) |
+| `AUDITPULSE_NONCE_TTL_SECONDS` | `300` | Single-use Google login nonce lifetime in seconds (5 minutes default) |
+| `AUDITPULSE_TRUSTED_PROXY_CIDRS` | loopback + private/CGNAT CIDRs | Reverse-proxy CIDRs trusted when resolving client IP for auth rate limiting |
 | `AUDITPULSE_CORS_ORIGINS` | `["http://localhost:5173", "http://127.0.0.1:5173"]` | Allowed CORS origins (JSON list; wildcard `"*"` rejected) |
 | `AUDITPULSE_TRUST_WEIGHT_COMPLIANCE` | `0.40` | Trust score weight for compliance percentage |
 | `AUDITPULSE_TRUST_WEIGHT_LEDGER` | `0.30` | Trust score weight for clean ledger verification |
 | `AUDITPULSE_TRUST_WEIGHT_APPROVALS` | `0.20` | Trust score weight for approval decision completion |
 | `AUDITPULSE_TRUST_WEIGHT_FRESHNESS` | `0.10` | Trust score weight for run recency (<= 7 days full credit, linear decay to 30 days) |
 | `VITE_API_URL` *(frontend)* | `http://localhost:8000` (if unset) | Frontend API base URL; set to `""` in Docker/nginx builds to route via `/api` |
+| `VITE_GOOGLE_CLIENT_ID` *(frontend)* | `""` | Public Google OAuth 2.0 Web Client ID used by Google Identity Services in React |
 
 Copy `backend/.env.example` to `backend/.env` if customizing values locally; never commit `.env`.
 
@@ -203,7 +208,7 @@ Copy `backend/.env.example` to `backend/.env` if customizing values locally; nev
 
 No manual migration command is required:
 - Importing `backend/app/core/config.py` creates `backend/data/` if missing.
-- FastAPI's `lifespan` calls `init_db()` (`Base.metadata.create_all`) to initialize the 7 tables (`frameworks`, `controls`, `control_mappings`, `evidence`, `checks`, `risk_scores`, `approvals`) in SQLite.
+- FastAPI's `lifespan` calls `init_db()` (`Base.metadata.create_all`) to initialize the 10 tables (`frameworks`, `controls`, `control_mappings`, `evidence`, `checks`, `risk_scores`, `approvals`, `user_sessions`, `auth_nonces`, `redeemed_google_tokens`) in SQLite.
 - If `frameworks` is empty on boot, `load_all_rulepacks()` automatically loads `iso27001.yaml`, `dpdp_act_2023.yaml`, and `mapping.yaml`.
 
 ### Running the Complete Application
@@ -230,6 +235,10 @@ Interactive Swagger UI is served at `/docs` when running. All endpoints verified
 |---|---|---|
 | `GET` | `/` | Service name, version, environment, and `/docs` + `/health` links |
 | `GET` | `/health` | Service liveness check (`{"status": "ok", "service": "AuditPulse"}`) |
+| `GET` | `/auth/google/nonce` | Issue single-use cryptographic nonce (UTC `expires_at`) for Google Sign-In |
+| `POST` | `/auth/google` | Verify Google ID token + nonce, record replay digest, issue signed session token |
+| `GET` | `/auth/me` | Return verified user identity for the active session token |
+| `POST` | `/auth/logout` | Immediately revoke the current application session in SQLite |
 | `POST` | `/ledger/append` | Append a custom payload entry to the JSONL ledger |
 | `GET` | `/ledger` | List ledger entry metadata (hashes, timestamps, `seq`, `merkle_root`) |
 | `GET` | `/ledger/verify` | Verify hash chain and Merkle roots across the ledger |
@@ -266,8 +275,8 @@ cd backend
 pytest -v
 ```
 **Latest verified run** (`Python 3.12.10`, `pytest 8.3.4`, `pytest-cov 5.0.0`):
-- **90 passed, 0 failed, 1 skipped** (`32.22s`)
-- **85% statement coverage** across `backend/app/` (`1409` statements, `217` missed; HTML coverage written to `htmlcov/`)
+- **113 passed, 0 failed, 1 skipped**
+- **85% statement coverage** across `backend/app/` (`1812` statements, `276` missed; HTML coverage written to `htmlcov/`)
 - *Skip detail:* `test_symlink_escape_rejected` in [backend/tests/test_rulepack_security.py](backend/tests/test_rulepack_security.py) skipped on Windows because creating OS symlinks requires elevated/Developer Mode privileges (`WinError 1314`); canonical path escape containment is still exercised directly by `test_resolved_symlink_escape_rejected_via_resolution`.
 
 ### Frontend (`frontend/`)
@@ -277,7 +286,7 @@ npm test
 npm run build
 ```
 **Latest verified run:**
-- `npm test` (`vitest 2.1.9`): **6 passed, 0 failed** (`TrustGauge.test.tsx`, `CheckTable.test.tsx`, `DemoAccess.test.tsx`)
+- `npm test` (`vitest 2.1.9`): **16 passed, 0 failed** (`TrustGauge.test.tsx`, `CheckTable.test.tsx`, `DemoAccess.test.tsx`, `GoogleAuth.test.tsx`)
 - `npm run build` (`tsc && vite build`): compiled cleanly (`dist/index.html`, CSS, and JS bundle)
 
 ---
@@ -317,8 +326,8 @@ Implemented and verified controls:
 - **Environment Prefix Enforcement:** `SettingsConfigDict(env_prefix="AUDITPULSE_")` ensures production flags, tokens, CORS origins, database URLs, and trust weights load from `AUDITPULSE_*` variables.
 - **Tamper Endpoint Guard & Ledger Shutdown:** `POST /ledger/tamper/{seq}` returns HTTP `403` when `AUDITPULSE_ENVIRONMENT=production`; `GET /ledger/verify` remains active; FastAPI `lifespan` closes the ledger file handle in a `finally` block.
 - **Rulepack Path Traversal Prevention:** `_resolve_rule_path()` in `rule_parser.py` canonically resolves YAML paths and enforces strict containment inside `backend/app/rules/`, rejecting traversal (`..`), null bytes, external absolute paths, and symlink escapes with sanitized `400`/`404` errors.
-- **Shared Demo Access Key Protection (Production Mode):** `DemoAccessMiddleware` requires `Authorization: Bearer <AUDITPULSE_DEMO_API_KEY>` (verified via `hmac.compare_digest`) on protected routes in production, keeps `GET /health` and CORS `OPTIONS` preflight accessible, disables `/docs`, `/redoc`, and `/openapi.json` (`404`), and fails closed on startup if `AUDITPULSE_DEMO_API_KEY` is missing or empty. In the React frontend, users enter the demo key manually (stored only in `sessionStorage`, never in `localStorage` or build-time env vars).
-- **Production Error Sanitization & Log Scrubbing:** Unhandled `500` errors return `{"error": "InternalServerError", "detail": "An internal server error occurred.", "status_code": 500}` outside explicit development environments (`development`, `dev`, `local`, `test`) and redact configured tokens (`settings.github_token`, `settings.demo_api_key`, `ghp_`, `github_pat_`, `Bearer`) from server error logs.
+- **Google-Only Authentication & Session Protection (Production Mode):** `SessionAuthMiddleware` requires a valid `Authorization: Bearer <token>` application session token signed with HMAC-SHA256 (`AUDITPULSE_SESSION_SECRET`, verified via `hmac.compare_digest` and backed by `user_sessions` revocation/expiry checks in SQLite) on protected routes in production, keeps `GET /health`, `GET /auth/google/nonce`, `POST /auth/google`, and CORS `OPTIONS` preflight accessible, disables `/docs`, `/redoc`, and `/openapi.json` (`404`), and fails closed on startup if `AUDITPULSE_GOOGLE_CLIENT_ID` or a strong `AUDITPULSE_SESSION_SECRET` (`>= 32` bytes) is missing. Google ID tokens are verified server-side via `google-auth` (`aud`, `iss`, `exp`, `nonce`, `email_verified`) with single-use atomic nonce consumption, SHA-256 replay-digest tracking (`redeemed_google_tokens`), and trusted-proxy rate limiting. In the React frontend, only the AuditPulse application session token is kept in `sessionStorage` (`localStorage` and raw Google ID tokens are never persisted).
+- **Production Error Sanitization & Log Scrubbing:** Unhandled `500` errors return `{"error": "InternalServerError", "detail": "An internal server error occurred.", "status_code": 500}` outside explicit development environments (`development`, `dev`, `local`, `test`) and redact configured secrets (`settings.github_token`, `settings.session_secret`, `ghp_`, `github_pat_`, `Bearer`) from server error logs.
 - **Baseline Security Response Headers:** `SecurityHeadersMiddleware` (plus `500` error responses) attaches `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Referrer-Policy: strict-origin-when-cross-origin` without conflicting with CORS.
 - **Benchmark DB Isolation:** `scripts/run_benchmarks.py` runs strictly against temporary SQLite files and never alters `backend/data/auditpulse.db`.
 
@@ -352,7 +361,7 @@ AuditPulse was built with **Z.ai Agent (GLM-5.2)** and **Antigravity (Google)** 
 
 ## 18. Known Limitations
 
-1. **Shared Demo-Key Protection Is Not Full Authentication or RBAC:** Production access relies on a single shared Bearer key (`AUDITPULSE_DEMO_API_KEY`) for a controlled hackathon demonstration, not user accounts, JWT/OAuth sessions, or role-based access control (RBAC). It is **not** intended for multi-user production use, and the public demo must **never** contain confidential customer data.
+1. **Role-Based Access Control (RBAC) Not Yet Implemented:** Authentication supports verified Google accounts with isolated per-user sessions, but all authenticated accounts currently share identical permissions (no separate auditor vs. admin roles or per-tenant data partitioning).
 2. **Ephemeral Storage on Render Free Tier:** Default persistence uses local SQLite (`auditpulse.db`) and a local append-only JSONL ledger (`ledger.jsonl`) inside `backend/data/`. On Render Free (or other stateless hosts without a persistent disk), SQLite and JSONL ledger data can reset after service restarts, redeploys, or inactivity spin-down.
 3. **No GitHub Webhook Listener:** Evidence collection runs on demand (`POST /evidence/collect`) rather than via push/PR webhooks; webhook HMAC signature verification (`X-Hub-Signature-256`) is not implemented.
 4. **Manual Document Uploads Not Yet Implemented:** Controls with `evidence_kind: document` report `missing` during automated collection; no document upload endpoint or storage workflow exists yet.

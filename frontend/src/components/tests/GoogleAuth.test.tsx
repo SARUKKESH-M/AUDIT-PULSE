@@ -2,7 +2,7 @@ import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../../App'
-import { DEMO_KEY_STORAGE_KEY, parseUtcTimestampMs } from '../../api'
+import { SESSION_TOKEN_STORAGE_KEY, parseUtcTimestampMs } from '../../api'
 
 const COLD_START_DASHBOARD = {
   status: 'cold_start',
@@ -155,7 +155,7 @@ describe('Google Authentication Flow (GA-04)', () => {
     })
 
     // Only application access_token stored in sessionStorage; never id_token or localStorage
-    expect(window.sessionStorage.getItem(DEMO_KEY_STORAGE_KEY)).toBe(
+    expect(window.sessionStorage.getItem(SESSION_TOKEN_STORAGE_KEY)).toBe(
       appSessionToken
     )
     expect(window.localStorage.length).toBe(0)
@@ -177,7 +177,7 @@ describe('Google Authentication Flow (GA-04)', () => {
     expect(
       screen.getByRole('button', { name: 'Continue with Google' })
     ).toBeInTheDocument()
-    expect(window.sessionStorage.getItem(DEMO_KEY_STORAGE_KEY)).toBeNull()
+    expect(window.sessionStorage.getItem(SESSION_TOKEN_STORAGE_KEY)).toBeNull()
 
     const logoutCall = fetchMock.mock.calls.find(([u]) =>
       String(u).endsWith('/auth/logout')
@@ -189,7 +189,7 @@ describe('Google Authentication Flow (GA-04)', () => {
 
   it('restores authenticated user UI state via GET /auth/me on page refresh', async () => {
     const storedAppToken = 'restored_payload.restored_sig'
-    window.sessionStorage.setItem(DEMO_KEY_STORAGE_KEY, storedAppToken)
+    window.sessionStorage.setItem(SESSION_TOKEN_STORAGE_KEY, storedAppToken)
 
     const fetchMock = vi.fn(
       async (input: RequestInfo | URL, _init?: RequestInit) => {
@@ -231,7 +231,7 @@ describe('Google Authentication Flow (GA-04)', () => {
   })
 
   it('clears token and returns to login when /auth/me returns HTTP 401', async () => {
-    window.sessionStorage.setItem(DEMO_KEY_STORAGE_KEY, 'revoked.token')
+    window.sessionStorage.setItem(SESSION_TOKEN_STORAGE_KEY, 'revoked.token')
     const fetchMock = vi.fn().mockResolvedValue({
       ok: false,
       status: 401,
@@ -248,7 +248,7 @@ describe('Google Authentication Flow (GA-04)', () => {
         )
       ).toBeInTheDocument()
     })
-    expect(window.sessionStorage.getItem(DEMO_KEY_STORAGE_KEY)).toBeNull()
+    expect(window.sessionStorage.getItem(SESSION_TOKEN_STORAGE_KEY)).toBeNull()
   })
 
   it('shows error and stores nothing when backend /auth/google rejects token with 401', async () => {
@@ -294,7 +294,7 @@ describe('Google Authentication Flow (GA-04)', () => {
     expect(
       await screen.findByText('Google account email is not verified.')
     ).toBeInTheDocument()
-    expect(window.sessionStorage.getItem(DEMO_KEY_STORAGE_KEY)).toBeNull()
+    expect(window.sessionStorage.getItem(SESSION_TOKEN_STORAGE_KEY)).toBeNull()
   })
 
   it('renders GIS button fallback cleanly when browser suppresses One Tap prompt', async () => {
@@ -345,7 +345,7 @@ describe('Google Authentication Flow (GA-04)', () => {
     await user.click(screen.getByRole('button', { name: 'Continue with Google' }))
     expect(
       await screen.findByText(
-        'Google Sign-In is not configured (VITE_GOOGLE_CLIENT_ID missing). Use the temporary demo key below if available.'
+        'Google Sign-In is not configured (VITE_GOOGLE_CLIENT_ID missing). Please contact the administrator.'
       )
     ).toBeInTheDocument()
   })
@@ -490,7 +490,7 @@ describe('Google Authentication Flow (GA-04)', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     const user = userEvent.setup()
-    render(<App />)
+    const { rerender } = render(<App />)
 
     await user.click(screen.getByRole('button', { name: 'Continue with Google' }))
 
@@ -500,9 +500,8 @@ describe('Google Authentication Flow (GA-04)', () => {
     expect(containerAttachedAtRender).toBe(true)
     expect(containerVisibleAtRender).toBe(true)
 
-    // Typing in the demo access key input triggers React re-renders without re-calling renderButton
-    const keyInput = screen.getByLabelText('Demo Access Key')
-    await user.type(keyInput, 'abc')
+    // Trigger React re-render without re-calling renderButton
+    rerender(<App />)
     expect(renderButtonMock).toHaveBeenCalledTimes(1)
   })
 
