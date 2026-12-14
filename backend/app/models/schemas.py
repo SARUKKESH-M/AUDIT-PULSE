@@ -1,9 +1,19 @@
 """Pydantic API schemas for AuditPulse."""
 
-from datetime import date, datetime
-from typing import Any
+from datetime import date, datetime, timezone
+from typing import Annotated, Any
 
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
+
+
+def _ensure_utc(value: datetime) -> datetime:
+    """Normalize datetimes to timezone-aware UTC so JSON always includes 'Z'."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+UtcDateTime = Annotated[datetime, AfterValidator(_ensure_utc)]
 
 
 class LedgerError(BaseModel):
@@ -297,7 +307,7 @@ class GoogleNonceOut(BaseModel):
     """Single-use server-issued nonce for Google Identity Services login."""
 
     nonce: str
-    expires_at: datetime
+    expires_at: UtcDateTime
 
 
 class GoogleAuthRequest(BaseModel):
@@ -322,7 +332,7 @@ class AuthSessionOut(BaseModel):
 
     access_token: str
     token_type: str = "bearer"
-    expires_at: datetime
+    expires_at: UtcDateTime
     user: AuthUserOut
 
 

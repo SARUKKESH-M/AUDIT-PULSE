@@ -304,3 +304,42 @@ async def test_session_secret_minimum_strength_enforced_in_config_and_startup(
             async with lifespan(app):
                 pass
         assert weak not in str(boot_exc.value)
+
+
+async def test_nonce_and_session_serialize_explicit_utc_timezone(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Both DB records and API JSON responses always carry explicit UTC timezone info."""
+    _configure_prod(monkeypatch)
+    record = await auth_service.create_login_nonce(db_session)
+    assert record.created_at.tzinfo == timezone.utc
+    assert record.expires_at.tzinfo == timezone.utc
+    delta_seconds = (record.expires_at - datetime.now(timezone.utc)).total_seconds()
+    assert 240 <= delta_seconds <= 310
+
+    client = TestClient(app)
+    nonce_resp = client.get("/auth/google/nonce")
+    assert nonce_resp.status_code == 200
+    nonce_payload = nonce_resp.json()
+    raw_nonce_exp = nonce_payload["expires_at"]
+    assert raw_nonce_exp.endswith("Z") or raw_nonce_exp.endswith("+00:00")
+    parsed_nonce_exp = datetime.fromisoformat(raw_nonce_exp)
+    assert parsed_nonce_exp.tzinfo is not None
+    assert (parsed_nonce_exp - datetime.now(timezone.utc)).total_seconds() > 240
+
+    monkeypatch.setattr(
+        auth_service.google_id_token,
+        "verify_oauth2_token",
+        lambda _t, _r, _a: _claims(nonce_payload["nonce"]),
+    )
+    login_resp = client.post(
+        "/auth/google",
+        json={"id_token": "tok.utc.check", "nonce": nonce_payload["nonce"]},
+    )
+    assert login_resp.status_code == 200
+    raw_session_exp = login_resp.json()["expires_at"]
+    assert raw_session_exp.endswith("Z") or raw_session_exp.endswith("+00:00")
+    parsed_session_exp = datetime.fromisoformat(raw_session_exp)
+    assert parsed_session_exp.tzinfo is not None
+    assert parsed_session_exp > datetime.now(timezone.utc)

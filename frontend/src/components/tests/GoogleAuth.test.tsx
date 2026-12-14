@@ -2,7 +2,7 @@ import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../../App'
-import { DEMO_KEY_STORAGE_KEY } from '../../api'
+import { DEMO_KEY_STORAGE_KEY, parseUtcTimestampMs } from '../../api'
 
 const COLD_START_DASHBOARD = {
   status: 'cold_start',
@@ -681,5 +681,92 @@ describe('Google Authentication Flow (GA-04)', () => {
       String(u).endsWith('/auth/google/nonce')
     )
     expect(nonceCalls).toHaveLength(2)
+  })
+
+  it('parses UTC timestamps identically regardless of local timezone (e.g. IST) and rejects truly expired nonces', async () => {
+    const expectedUtcMs = Date.UTC(2026, 11, 14, 15, 3, 11, 470)
+    expect(parseUtcTimestampMs('2026-12-14T15:03:11.470Z')).toBe(expectedUtcMs)
+    expect(parseUtcTimestampMs('2026-12-14T15:03:11.470+00:00')).toBe(expectedUtcMs)
+    expect(parseUtcTimestampMs('2026-12-14T15:03:11.470')).toBe(expectedUtcMs)
+    expect(parseUtcTimestampMs('invalid-date')).toBeNaN()
+
+    // Test timezone-naive 5-min future UTC string is NOT treated as 5.5h past in IST
+    let capturedCb: ((resp: { credential: string }) => void) | undefined
+    const initializeMock = vi.fn((cfg) => {
+      capturedCb = cfg.callback
+    })
+    window.google = {
+      accounts: {
+        id: {
+          initialize: initializeMock,
+          prompt: () => {
+            capturedCb?.({ credential: 'valid.utc.jwt' })
+          },
+          renderButton: vi.fn(),
+        },
+      },
+    }
+
+    let nonceReqCount = 0
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.endsWith('/auth/google/nonce')) {
+        nonceReqCount += 1
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            nonce: `nonce-tz-${nonceReqCount}`,
+            // 1st attempt: actually expired nonce -> must be rejected
+            // 2nd attempt: naive UTC 5-min future -> must succeed as UTC
+            expires_at:
+              nonceReqCount === 1
+                ? new Date(Date.now() - 10_000).toISOString()
+                : new Date(Date.now() + 300_000).toISOString().replace('Z', ''),
+          }),
+        }
+      }
+      if (url.endsWith('/auth/google')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            access_token: 'utc_payload.utc_sig',
+            token_type: 'bearer',
+            expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+            user: {
+              subject: 'google-sub-utc',
+              email: 'ist.user@example.com',
+              name: 'IST User',
+              picture: '',
+              auth_type: 'google',
+            },
+          }),
+        }
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => COLD_START_DASHBOARD,
+      }
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const user = userEvent.setup()
+    render(<App />)
+
+    // Actually expired nonce rejected cleanly before GIS initialize
+    await user.click(screen.getByRole('button', { name: 'Continue with Google' }))
+    expect(
+      await screen.findByText(
+        'Received an invalid or expired login nonce. Please click Continue with Google to retry.'
+      )
+    ).toBeInTheDocument()
+    expect(initializeMock).not.toHaveBeenCalled()
+
+    // Retry with 5-minute UTC nonce succeeds even without trailing 'Z'
+    await user.click(screen.getByRole('button', { name: 'Continue with Google' }))
+    expect(await screen.findByText('ist.user@example.com')).toBeInTheDocument()
+    expect(initializeMock).toHaveBeenCalledTimes(1)
   })
 })

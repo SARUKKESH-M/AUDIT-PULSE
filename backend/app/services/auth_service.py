@@ -169,8 +169,10 @@ def resolve_client_ip(
 
 
 def _as_utc(value: datetime) -> datetime:
-    """Attach UTC tzinfo when SQLite returns naive datetime values."""
-    return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+    """Return a timezone-aware UTC datetime, attaching UTC to naive SQLite values."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
 
 
 def _b64url_encode(raw: bytes) -> str:
@@ -264,6 +266,8 @@ async def create_login_nonce(db: AsyncSession) -> AuthNonce:
     db.add(record)
     await db.commit()
     await db.refresh(record)
+    record.created_at = _as_utc(record.created_at)
+    record.expires_at = _as_utc(record.expires_at)
     return record
 
 
@@ -391,6 +395,8 @@ async def create_user_session(
     db.add(record)
     await db.commit()
     await db.refresh(record)
+    record.created_at = _as_utc(record.created_at)
+    record.expires_at = _as_utc(record.expires_at)
 
     payload = {
         "sid": session_id,

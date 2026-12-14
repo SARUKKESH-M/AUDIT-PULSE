@@ -22,6 +22,24 @@ export function getGoogleClientId(): string {
   return (import.meta.env.VITE_GOOGLE_CLIENT_ID ?? '').trim()
 }
 
+const ISO_NAIVE_DATETIME_RE =
+  /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/
+const ISO_TZ_SUFFIX_RE = /(?:[zZ]|[+-]\d{2}:?\d{2})$/
+
+export function parseUtcTimestampMs(value: string): number {
+  const trimmed = value.trim()
+  if (!trimmed) {
+    return Number.NaN
+  }
+  if (ISO_TZ_SUFFIX_RE.test(trimmed)) {
+    return Date.parse(trimmed)
+  }
+  if (ISO_NAIVE_DATETIME_RE.test(trimmed)) {
+    return Date.parse(`${trimmed.replace(' ', 'T')}Z`)
+  }
+  return Number.NaN
+}
+
 export class UnauthorizedError extends Error {
   constructor(message = 'Invalid or expired session.') {
     super(message)

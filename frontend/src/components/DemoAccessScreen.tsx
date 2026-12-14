@@ -4,6 +4,7 @@ import {
   fetchGoogleNonce,
   getGoogleClientId,
   loginWithGoogle,
+  parseUtcTimestampMs,
   UnauthorizedError,
 } from '../api'
 import type { AuthSessionResponse } from '../types'
@@ -137,7 +138,7 @@ export default function DemoAccessScreen({
       }
 
       const { nonce, expires_at } = await fetchGoogleNonce()
-      const parsedExpiryMs = Date.parse(expires_at)
+      const parsedExpiryMs = parseUtcTimestampMs(expires_at)
       if (!nonce || Number.isNaN(parsedExpiryMs) || parsedExpiryMs <= Date.now()) {
         clearGoogleFallback(
           'Received an invalid or expired login nonce. Please click Continue with Google to retry.'
