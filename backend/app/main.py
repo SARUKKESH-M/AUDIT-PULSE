@@ -67,7 +67,10 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         if result.scalars().first() is None:
             await load_all_rulepacks(session)
     get_ledger()
-    yield
+    try:
+        yield
+    finally:
+        get_ledger().close()
 
 
 app = FastAPI(
@@ -177,6 +180,11 @@ async def ledger_verify() -> LedgerVerifyResult:
 )
 async def ledger_tamper_demo(seq: int) -> TamperDemoResult:
     """Forge a leaf hash at seq to demonstrate tamper detection."""
+    if settings.environment.strip().lower() == "production":
+        raise HTTPException(
+            status_code=403,
+            detail="Tamper demo endpoint is disabled in production.",
+        )
     ledger = get_ledger()
     if seq < 0 or seq >= len(ledger):
         raise HTTPException(

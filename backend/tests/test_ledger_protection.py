@@ -1,0 +1,100 @@
+"""Regression tests for tamper endpoint protection and ledger shutdown lifecycle."""
+
+from fastapi.testclient import TestClient
+import pytest
+
+from app.core.config import settings
+from app.core.ledger import get_ledger
+from app.main import app, lifespan
+
+
+def test_tamper_endpoint_blocked_in_production(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """POST /ledger/tamper/{seq} returns 403 and leaves ledger intact in production."""
+    ledger = get_ledger()
+    ledger.append("check", "c-prod-0", {"status": "pass"})
+    monkeypatch.setattr(settings, "environment", "production")
+
+    client = TestClient(app)
+    response = client.post("/ledger/tamper/0")
+
+    assert response.status_code == 403
+    assert response.json() == {
+        "error": "HTTPException",
+        "detail": "Tamper demo endpoint is disabled in production.",
+        "status_code": 403,
+    }
+
+    verify_response = client.get("/ledger/verify")
+    assert verify_response.status_code == 200
+    assert verify_response.json()["ok"] is True
+
+
+def test_tamper_endpoint_allowed_in_development(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """POST /ledger/tamper/{seq} remains available in development mode."""
+    ledger = get_ledger()
+    ledger.append("check", "c-dev-0", {"status": "pass"})
+    monkeypatch.setattr(settings, "environment", "development")
+
+    client = TestClient(app)
+    response = client.post("/ledger/tamper/0")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["seq"] == 0
+    assert payload["verify_after"]["ok"] is False
+
+
+def test_ledger_closed_during_app_shutdown() -> None:
+    """App lifespan closes the ledger file handle when the application shuts down."""
+    ledger = get_ledger()
+    with TestClient(app) as client:
+        append_resp = client.post(
+            "/ledger/append",
+            json={
+                "payload_type": "check",
+                "payload_id": "c-shutdown-0",
+                "payload": {"status": "pass"},
+            },
+        )
+        assert append_resp.status_code == 200
+        assert ledger._file_handle is not None
+
+    assert ledger._file_handle is None
+
+
+async def test_ledger_closed_when_lifespan_raises() -> None:
+    """Ledger file handle is still closed if an exception occurs before shutdown."""
+    ledger = get_ledger()
+    with pytest.raises(RuntimeError, match="simulated failure"):
+        async with lifespan(app):
+            ledger.append("check", "c-err-0", {"status": "pass"})
+            assert ledger._file_handle is not None
+            raise RuntimeError("simulated failure")
+
+    assert ledger._file_handle is None
+
+
+def test_ledger_verify_works_after_normal_operations() -> None:
+    """GET /ledger/verify reports clean integrity after normal appends and reads."""
+    client = TestClient(app)
+    for idx in range(3):
+        resp = client.post(
+            "/ledger/append",
+            json={
+                "payload_type": "check",
+                "payload_id": f"c-norm-{idx}",
+                "payload": {"seq_item": idx, "status": "pass"},
+            },
+        )
+        assert resp.status_code == 200
+
+    verify_resp = client.get("/ledger/verify")
+    assert verify_resp.status_code == 200
+    data = verify_resp.json()
+    assert data["ok"] is True
+    assert data["entry_count"] == 3
+    assert data["errors"] == []
