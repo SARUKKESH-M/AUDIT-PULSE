@@ -292,3 +292,42 @@ class ErrorResponse(BaseModel):
     detail: str
     status_code: int
 
+
+class GoogleNonceOut(BaseModel):
+    """Single-use server-issued nonce for Google Identity Services login."""
+
+    nonce: str
+    expires_at: datetime
+
+
+class GoogleAuthRequest(BaseModel):
+    """Request payload carrying a Google ID token and bound login nonce."""
+
+    id_token: str = Field(min_length=1)
+    nonce: str = ""
+
+
+class AuthUserOut(BaseModel):
+    """Authenticated user profile derived from server-verified identity or session."""
+
+    subject: str
+    email: str
+    name: str = ""
+    picture: str = ""
+    auth_type: str
+
+
+class AuthSessionOut(BaseModel):
+    """Application session token issued after Google ID-token verification."""
+
+    access_token: str
+    token_type: str = "bearer"
+    expires_at: datetime
+    user: AuthUserOut
+
+
+class LogoutOut(BaseModel):
+    """Response returned when an active session is invalidated."""
+
+    logged_out: bool
+

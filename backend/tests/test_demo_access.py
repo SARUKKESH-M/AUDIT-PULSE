@@ -90,7 +90,7 @@ def test_constant_time_compare_digest_invoked(
         calls.append((a, b))
         return real_compare(a, b)
 
-    monkeypatch.setattr("app.main.hmac.compare_digest", _spy_compare)
+    monkeypatch.setattr("app.services.auth_service.hmac.compare_digest", _spy_compare)
 
     client = TestClient(app)
     resp = client.get(

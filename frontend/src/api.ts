@@ -1,10 +1,14 @@
 import type {
   Approval,
+  AuthSessionResponse,
+  AuthUser,
   CheckItem,
   CollectResult,
   Dashboard,
   EvaluateResult,
+  GoogleNonceResponse,
   LedgerVerifyResponse,
+  LogoutResponse,
 } from './types'
 
 const API_BASE =
@@ -14,8 +18,12 @@ const API_BASE =
 
 export const DEMO_KEY_STORAGE_KEY = 'auditpulse_demo_key'
 
+export function getGoogleClientId(): string {
+  return (import.meta.env.VITE_GOOGLE_CLIENT_ID ?? '').trim()
+}
+
 export class UnauthorizedError extends Error {
-  constructor(message = 'Invalid or expired demo access key.') {
+  constructor(message = 'Invalid or expired session.') {
     super(message)
     this.name = 'UnauthorizedError'
   }
@@ -47,10 +55,11 @@ interface ApiErrorBody {
 async function apiFetch<T>(
   path: string,
   options?: RequestInit,
-  overrideKey?: string
+  overrideKey?: string,
+  skipAuth?: boolean
 ): Promise<T> {
   const url = API_BASE ? `${API_BASE}${path}` : `/api${path}`
-  const token = overrideKey?.trim() || getStoredDemoKey()
+  const token = skipAuth ? null : overrideKey?.trim() || getStoredDemoKey()
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -71,7 +80,7 @@ async function apiFetch<T>(
   if (!response.ok) {
     let message =
       response.status === 401
-        ? 'Invalid or expired demo access key.'
+        ? 'Invalid or expired authentication credentials.'
         : `Request failed with status ${response.status}`
     try {
       const body = (await response.json()) as ApiErrorBody
@@ -88,6 +97,33 @@ async function apiFetch<T>(
   }
 
   return (await response.json()) as T
+}
+
+export async function fetchGoogleNonce(): Promise<GoogleNonceResponse> {
+  return apiFetch<GoogleNonceResponse>('/auth/google/nonce', undefined, undefined, true)
+}
+
+export async function loginWithGoogle(
+  idToken: string,
+  nonce: string
+): Promise<AuthSessionResponse> {
+  return apiFetch<AuthSessionResponse>(
+    '/auth/google',
+    {
+      method: 'POST',
+      body: JSON.stringify({ id_token: idToken, nonce }),
+    },
+    undefined,
+    true
+  )
+}
+
+export async function getCurrentUser(): Promise<AuthUser> {
+  return apiFetch<AuthUser>('/auth/me')
+}
+
+export async function logoutSession(): Promise<LogoutResponse> {
+  return apiFetch<LogoutResponse>('/auth/logout', { method: 'POST' })
 }
 
 export async function verifyDemoKey(candidateKey: string): Promise<void> {

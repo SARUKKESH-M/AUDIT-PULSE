@@ -127,3 +127,27 @@ export interface EvaluateResult {
   risk_scores_created: number
   ledger_entries: number
 }
+
+export interface AuthUser {
+  subject: string
+  email: string
+  name: string
+  picture: string
+  auth_type: string
+}
+
+export interface GoogleNonceResponse {
+  nonce: string
+  expires_at: string
+}
+
+export interface AuthSessionResponse {
+  access_token: string
+  token_type: string
+  expires_at: string
+  user: AuthUser
+}
+
+export interface LogoutResponse {
+  logged_out: boolean
+}

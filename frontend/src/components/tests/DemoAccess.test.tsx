@@ -140,7 +140,7 @@ describe('Demo Access Flow', () => {
     await waitFor(() => {
       expect(
         screen.getByText(
-          'Your demo session key is invalid or expired. Please sign in again.'
+          'Your session is invalid or expired. Please sign in again.'
         )
       ).toBeInTheDocument()
     })

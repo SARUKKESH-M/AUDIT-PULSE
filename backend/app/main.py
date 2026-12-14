@@ -2,7 +2,6 @@
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-import hmac
 import logging
 import re
 
@@ -29,6 +28,8 @@ from app.models.schemas import (
     AppendRequest,
     ApprovalOut,
     ApproveRequest,
+    AuthSessionOut,
+    AuthUserOut,
     CheckOut,
     CollectRequest,
     CollectResult,
@@ -40,9 +41,12 @@ from app.models.schemas import (
     EvaluateResult,
     EvidenceOut,
     FrameworkOut,
+    GoogleAuthRequest,
+    GoogleNonceOut,
     LedgerEntryOut,
     LedgerError,
     LedgerVerifyResult,
+    LogoutOut,
     MappingLoadResult,
     MappingOut,
     RiskScoreOut,
@@ -53,6 +57,19 @@ from app.models.schemas import (
     TrustScoreOut,
 )
 from app.services.approval import approve_check
+from app.services.auth_service import (
+    AuthConfigurationError,
+    AuthenticatedPrincipal,
+    AuthVerificationError,
+    auth_rate_limiter,
+    authenticate_bearer_token,
+    authenticate_google_login,
+    create_login_nonce,
+    nonce_rate_limiter,
+    resolve_client_ip,
+    revoke_user_session,
+    validate_session_secret_strength,
+)
 from app.services.control_mapper import get_framework_summary, get_mappings_for_control
 from app.services.drift_service import compare_runs
 from app.services.evaluator import evaluate_evidence
@@ -92,25 +109,39 @@ def _redact_secrets(message: str) -> str:
         sanitized = sanitized.replace(settings.github_token, "[REDACTED]")
     if settings.demo_api_key:
         sanitized = sanitized.replace(settings.demo_api_key, "[REDACTED]")
+    if settings.session_secret:
+        sanitized = sanitized.replace(settings.session_secret, "[REDACTED]")
     return sanitized
 
 
-def _is_valid_bearer_token(auth_header: str, expected_key: str) -> bool:
-    """Verify Authorization: Bearer <key> in constant time."""
-    expected = expected_key.strip()
-    if not expected or not auth_header:
-        return False
-    scheme, _, token = auth_header.strip().partition(" ")
-    if scheme.lower() != "bearer":
-        return False
-    provided = token.strip()
-    if not provided:
-        return False
-    return hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
+def _client_ip(request: Request) -> str:
+    """Resolve caller IP safely, validating trusted proxies and forwarded headers."""
+    peer_host = request.client.host if request.client else None
+    return resolve_client_ip(peer_host, request.headers.get("x-forwarded-for"))
+
+
+async def _require_authenticated_principal(
+    request: Request,
+    session: AsyncSession = Depends(get_db),
+) -> AuthenticatedPrincipal:
+    """Return the verified caller principal from middleware or Bearer header."""
+    cached = getattr(request.state, "principal", None)
+    if isinstance(cached, AuthenticatedPrincipal):
+        return cached
+
+    auth_header = request.headers.get("authorization", "")
+    try:
+        return await authenticate_bearer_token(auth_header, session)
+    except AuthVerificationError as exc:
+        raise HTTPException(
+            status_code=401,
+            detail="Valid authentication credentials required.",
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from exc
 
 
 class DemoAccessMiddleware:
-    """Enforce shared demo Bearer key and hide API docs outside development."""
+    """Enforce session or shared demo Bearer key and hide API docs outside dev."""
 
     def __init__(self, asgi_app: ASGIApp) -> None:
         self.app = asgi_app
@@ -140,18 +171,31 @@ class DemoAccessMiddleware:
             await response(scope, receive, send)
             return
 
-        if method == "OPTIONS" or (method == "GET" and path == "/health"):
+        if (
+            method == "OPTIONS"
+            or (method == "GET" and path == "/health")
+            or (method == "GET" and path == "/auth/google/nonce")
+            or (method == "POST" and path == "/auth/google")
+        ):
             await self.app(scope, receive, send)
             return
 
         headers = Headers(scope=scope)
         auth_header = headers.get("authorization", "")
-        if not _is_valid_bearer_token(auth_header, settings.demo_api_key):
+        try:
+            async with async_session_maker() as db:
+                principal = await authenticate_bearer_token(auth_header, db)
+        except AuthVerificationError:
+            detail = (
+                "Valid authentication credentials required."
+                if settings.google_client_id.strip()
+                else "Valid demo access key required."
+            )
             response = JSONResponse(
                 status_code=401,
                 content=ErrorResponse(
                     error="Unauthorized",
-                    detail="Valid demo access key required.",
+                    detail=detail,
                     status_code=401,
                 ).model_dump(),
                 headers={"WWW-Authenticate": "Bearer"},
@@ -159,6 +203,7 @@ class DemoAccessMiddleware:
             await response(scope, receive, send)
             return
 
+        scope.setdefault("state", {})["principal"] = principal
         await self.app(scope, receive, send)
 
 
@@ -191,10 +236,22 @@ class SecurityHeadersMiddleware:
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """Manage application startup and shutdown lifecycle."""
-    if not _is_development() and not settings.demo_api_key.strip():
-        raise RuntimeError(
-            "AUDITPULSE_DEMO_API_KEY must be set in production."
-        )
+    if not _is_development():
+        has_demo = bool(settings.demo_api_key.strip())
+        has_google_id = bool(settings.google_client_id.strip())
+        has_session_secret = bool(settings.session_secret.strip())
+        if has_google_id != has_session_secret:
+            raise RuntimeError(
+                "Both AUDITPULSE_GOOGLE_CLIENT_ID and AUDITPULSE_SESSION_SECRET "
+                "must be set together in production."
+            )
+        has_google = has_google_id and has_session_secret
+        if has_google:
+            validate_session_secret_strength(settings.session_secret)
+        if not has_demo and not has_google:
+            raise RuntimeError(
+                "AUDITPULSE_DEMO_API_KEY or Google authentication must be set in production."
+            )
     await init_db()
     async with async_session_maker() as session:
         result = await session.execute(select(Framework))
@@ -242,7 +299,11 @@ async def http_exception_handler(
         detail=str(exc.detail),
         status_code=exc.status_code,
     )
-    return JSONResponse(status_code=exc.status_code, content=payload.model_dump())
+    return JSONResponse(
+        status_code=exc.status_code,
+        content=payload.model_dump(),
+        headers=exc.headers,
+    )
 
 
 @app.exception_handler(Exception)
@@ -296,6 +357,86 @@ async def health() -> dict[str, str]:
         "status": "ok",
         "service": settings.app_name,
     }
+
+
+@app.get("/auth/google/nonce", tags=["auth"], response_model=GoogleNonceOut)
+async def auth_google_nonce(
+    request: Request,
+    session: AsyncSession = Depends(get_db),
+) -> GoogleNonceOut:
+    """Issue a single-use cryptographic login nonce for Google Identity Services."""
+    allowed, retry_after = nonce_rate_limiter.check(_client_ip(request))
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many authentication attempts. Please try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )
+    record = await create_login_nonce(session)
+    return GoogleNonceOut(nonce=record.nonce, expires_at=record.expires_at)
+
+
+@app.post("/auth/google", tags=["auth"], response_model=AuthSessionOut)
+async def auth_google(
+    body: GoogleAuthRequest,
+    request: Request,
+    session: AsyncSession = Depends(get_db),
+) -> AuthSessionOut:
+    """Verify a Google ID token + nonce and issue a persisted application session."""
+    allowed, retry_after = auth_rate_limiter.check(_client_ip(request))
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many authentication attempts. Please try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    try:
+        token, record = await authenticate_google_login(
+            session, body.id_token, body.nonce
+        )
+    except AuthConfigurationError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except AuthVerificationError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+
+    return AuthSessionOut(
+        access_token=token,
+        token_type="bearer",
+        expires_at=record.expires_at,
+        user=AuthUserOut(
+            subject=record.subject,
+            email=record.email,
+            name=record.name,
+            picture=record.picture,
+            auth_type="google",
+        ),
+    )
+
+
+@app.get("/auth/me", tags=["auth"], response_model=AuthUserOut)
+async def auth_me(
+    principal: AuthenticatedPrincipal = Depends(_require_authenticated_principal),
+) -> AuthUserOut:
+    """Return the server-verified user profile for the active session."""
+    return AuthUserOut(
+        subject=principal.subject,
+        email=principal.email,
+        name=principal.name,
+        picture=principal.picture,
+        auth_type=principal.auth_type,
+    )
+
+
+@app.post("/auth/logout", tags=["auth"], response_model=LogoutOut)
+async def auth_logout(
+    principal: AuthenticatedPrincipal = Depends(_require_authenticated_principal),
+    session: AsyncSession = Depends(get_db),
+) -> LogoutOut:
+    """Invalidate the current application session immediately."""
+    if principal.session_id is not None:
+        await revoke_user_session(session, principal.session_id)
+    return LogoutOut(logged_out=True)
 
 
 @app.post("/ledger/append", tags=["ledger"], response_model=LedgerEntryOut)

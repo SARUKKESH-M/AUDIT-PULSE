@@ -1,13 +1,15 @@
 import { useEffect, useState } from 'react'
-import { Loader2, LogOut, RefreshCw, ShieldCheck, XCircle } from 'lucide-react'
+import { Loader2, LogOut, RefreshCw, ShieldCheck, User, XCircle } from 'lucide-react'
 import {
   approveCheck,
   clearStoredDemoKey,
   collectEvidence,
   evaluateChecks,
   getChecks,
+  getCurrentUser,
   getDashboard,
   getStoredDemoKey,
+  logoutSession,
   setStoredDemoKey,
   UnauthorizedError,
   verifyDemoKey,
@@ -19,7 +21,7 @@ import LedgerCard from './components/LedgerCard'
 import RiskBars from './components/RiskBars'
 import RunTable from './components/RunTable'
 import TrustGauge from './components/TrustGauge'
-import type { CheckItem, Dashboard } from './types'
+import type { AuthSessionResponse, AuthUser, CheckItem, Dashboard } from './types'
 
 function gradeBadgeClass(grade: string): string {
   if (grade === 'A') return 'bg-pass text-white'
@@ -32,6 +34,7 @@ export default function App() {
   const [authenticated, setAuthenticated] = useState<boolean>(() =>
     Boolean(getStoredDemoKey())
   )
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null)
   const [authError, setAuthError] = useState<string | null>(null)
   const [dashboard, setDashboard] = useState<Dashboard | null>(null)
   const [checks, setChecks] = useState<CheckItem[]>([])
@@ -45,13 +48,14 @@ export default function App() {
   function handleUnauthorized(message?: string) {
     clearStoredDemoKey()
     setAuthenticated(false)
+    setCurrentUser(null)
     setDashboard(null)
     setChecks([])
     setSelectedRunId(null)
     setError(null)
     setAuthError(
       message ??
-        'Your demo session key is invalid or expired. Please sign in again.'
+        'Your session is invalid or expired. Please sign in again.'
     )
   }
 
@@ -97,23 +101,65 @@ export default function App() {
   }
 
   useEffect(() => {
-    if (authenticated) {
-      void loadDashboard()
-    } else {
+    if (!authenticated) {
       setLoading(false)
+      return
+    }
+
+    let cancelled = false
+    async function restoreAndLoad() {
+      if (!currentUser) {
+        try {
+          const user = await getCurrentUser()
+          if (cancelled) return
+          setCurrentUser(user)
+        } catch (err) {
+          if (cancelled) return
+          if (err instanceof UnauthorizedError) {
+            handleUnauthorized()
+            return
+          }
+        }
+      }
+      if (!cancelled) {
+        await loadDashboard()
+      }
+    }
+
+    void restoreAndLoad()
+    return () => {
+      cancelled = true
     }
   }, [authenticated])
 
-  async function handleUnlock(candidateKey: string) {
+  async function handleUnlockDemoKey(candidateKey: string) {
     await verifyDemoKey(candidateKey)
     setStoredDemoKey(candidateKey)
+    setCurrentUser({
+      subject: 'demo',
+      email: 'demo@auditpulse.local',
+      name: 'Demo Key',
+      picture: '',
+      auth_type: 'demo_key',
+    })
+    setAuthError(null)
+    setAuthenticated(true)
+  }
+
+  function handleGoogleSession(session: AuthSessionResponse) {
+    setStoredDemoKey(session.access_token)
+    setCurrentUser(session.user)
     setAuthError(null)
     setAuthenticated(true)
   }
 
   function handleLogout() {
+    void logoutSession().catch(() => {
+      // Session storage is always cleared even if backend logout fails.
+    })
     clearStoredDemoKey()
     setAuthenticated(false)
+    setCurrentUser(null)
     setDashboard(null)
     setChecks([])
     setSelectedRunId(null)
@@ -170,14 +216,18 @@ export default function App() {
 
   if (!authenticated) {
     return (
-      <DemoAccessScreen onUnlock={handleUnlock} initialError={authError} />
+      <DemoAccessScreen
+        onUnlockDemoKey={handleUnlockDemoKey}
+        onGoogleSession={handleGoogleSession}
+        initialError={authError}
+      />
     )
   }
 
   return (
     <div className="min-h-screen bg-cream text-navy">
       <header className="bg-paper border-b border-edge">
-        <div className="max-w-7xl mx-auto px-6 py-4 flex items-center justify-between gap-4">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <ShieldCheck className="w-7 h-7 text-amber shrink-0" />
             <div>
@@ -188,7 +238,18 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            {currentUser && (
+              <span
+                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-edge bg-cream text-navy text-xs font-medium"
+                title={currentUser.email}
+              >
+                <User className="w-3.5 h-3.5 text-amber" />
+                {currentUser.auth_type === 'google'
+                  ? currentUser.email
+                  : 'Demo Key'}
+              </span>
+            )}
             <button
               type="button"
               onClick={() => void loadDashboard(selectedRunId)}
@@ -224,7 +285,7 @@ export default function App() {
         </div>
       </header>
 
-      <main className="max-w-7xl mx-auto px-6 py-8 space-y-8">
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-8">
         {error && (
           <div
             role="alert"

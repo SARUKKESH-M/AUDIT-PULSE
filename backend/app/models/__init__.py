@@ -3,12 +3,15 @@
 from app.core.database import Base
 from app.models.db import (
     Approval,
+    AuthNonce,
     Check,
     Control,
     ControlMapping,
     Evidence,
     Framework,
+    RedeemedGoogleToken,
     RiskScore,
+    UserSession,
 )
 
 __all__ = [
@@ -20,5 +23,8 @@ __all__ = [
     "Check",
     "RiskScore",
     "Approval",
+    "UserSession",
+    "AuthNonce",
+    "RedeemedGoogleToken",
 ]
 
