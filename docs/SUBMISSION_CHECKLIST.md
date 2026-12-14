@@ -8,13 +8,14 @@ Final verification before submitting to ActTrident AI Hackathon 2026, Round 2.
 - [ ] `main` branch is the default and is clean (no uncommitted changes)
 - [ ] All phase commits present in history (`git log --oneline`)
 - [ ] `README.md` is complete, not a stub
+- [ ] `LICENSE` (MIT) exists at repository root
 - [ ] No secrets committed (`.env`, `.db`, `.jsonl`, `htmlcov/` are gitignored)
 
 ## Backend
 
 - [ ] `cd backend && pip install -r requirements.txt` succeeds
-- [ ] `cd backend && pytest -v` shows `51 passed`
-- [ ] Coverage >= 80% (shown in pytest output)
+- [ ] `cd backend && pytest -v` shows `80 passed` (with 1 OS-privilege symlink skip on Windows if Developer Mode is off)
+- [ ] Coverage >= 80% (verified at `84%` in pytest output)
 - [ ] `cd backend && uvicorn app.main:app` starts without errors
 - [ ] `http://localhost:8000/docs` loads (Swagger UI)
 - [ ] `http://localhost:8000/health` returns `{"status":"ok","service":"AuditPulse"}`
@@ -39,12 +40,12 @@ Final verification before submitting to ActTrident AI Hackathon 2026, Round 2.
 - [ ] PDF export downloads and opens in a PDF viewer
 - [ ] PDF shows Merkle root, PASS badge, color-coded findings, and non-orphaned `Failed Controls — Detail`
 
-## Docker (if judges use it)
+## Docker (configuration included — runtime verification required)
 
-- [ ] `docker compose up --build` succeeds (when Docker daemon is running)
+- [ ] `docker compose up --build` verified on target host (Docker CLI `29.6.1` present locally; end-to-end Compose runtime not verified in sandbox)
 - [ ] Frontend reachable at `http://localhost:5173`
 - [ ] Backend reachable at `http://localhost:8000`
-- [ ] If Docker daemon was unavailable locally, document this in submission notes
+- [ ] Submission notes state honestly whether Compose runtime was verified on target hardware
 
 ## Documentation
 
@@ -70,7 +71,7 @@ Final verification before submitting to ActTrident AI Hackathon 2026, Round 2.
 ## Round 2 requirements
 
 - [ ] Working prototype (not just a deck) — full stack operational
-- [ ] Testing and benchmarking evidence — 51 backend + 2 frontend tests + `docs/BENCHMARKS.md`
+- [ ] Testing and benchmarking evidence — `80 passed` (`1 skipped` on Windows) backend + `2 passed` frontend tests + `docs/BENCHMARKS.md`
 - [ ] AI tools disclosure — `docs/AI_TOOLS_DISCLOSURE.md`
 - [ ] Demo video (5 min) — per `docs/DEMO_SCRIPT.md`
 - [ ] GitHub repo public
@@ -89,7 +90,7 @@ cd auditpulse-test
 cd backend
 python -m venv .venv && source .venv/bin/activate  # Windows: .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-pytest -v  # expect: 51 passed
+pytest -v  # expect: 80 passed (1 Windows symlink skip without Developer Mode)
 
 # 3. Frontend
 cd ../frontend

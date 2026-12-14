@@ -3,7 +3,7 @@
 **Duration:** 5:00 (hard cap — practice to hit 4:45, leave 15s buffer)
 **Format:** Screen recording, 1920x1080, voiceover narration
 **Setup before recording:**
-- Backend running: `cd backend && uvicorn app.main:app --reload`
+- Backend running (default `AUDITPULSE_ENVIRONMENT=development` so the tamper demo is active): `cd backend && uvicorn app.main:app --reload`
 - Frontend running: `cd frontend && npm run dev`
 - Browser open at `http://localhost:5173`, fresh tab (cold start state)
 - Terminal open at repo root (for the tamper demo)

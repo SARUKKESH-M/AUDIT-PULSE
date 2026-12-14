@@ -16,7 +16,7 @@ Crisp answers to the questions judges are most likely to ask.
 
 ## Q4: "Is the ledger actually secure? Can you prove it?"
 
-**A:** Yes. Every entry's leaf hash binds `prev_leaf_hash || timestamp || payload_hash`, and the Merkle root covers all entries. Editing a payload breaks the payload hash; forging a hash or timestamp breaks the chain link; altering tree structure breaks the Merkle root. `POST /ledger/tamper/{seq}` and `GET /ledger/verify` demonstrate detection live using stdlib `hashlib` with zero external crypto dependencies.
+**A:** Yes. Every entry's leaf hash binds `prev_leaf_hash || timestamp || payload_hash`, and the Merkle root covers all entries. Editing a payload breaks the payload hash; forging a hash or timestamp breaks the chain link; altering tree structure breaks the Merkle root. In development mode, `POST /ledger/tamper/{seq}` and `GET /ledger/verify` demonstrate detection live using stdlib `hashlib` with zero external crypto dependencies (the tamper demo route returns HTTP `403` when `AUDITPULSE_ENVIRONMENT=production`).
 
 ## Q5: "How does the trust score work? Isn't it arbitrary?"
 
@@ -24,11 +24,11 @@ Crisp answers to the questions judges are most likely to ask.
 
 ## Q6: "What about scale? Can this handle 10,000 controls?"
 
-**A:** The ledger append path is O(log n) using a Merkle Mountain Range peak accumulator plus a cached append file handle — benchmarked at 3,961 appends/sec (`docs/BENCHMARKS.md`). SQLAlchemy abstracts the database so switching from SQLite to Postgres is a connection-string change. At 10,000 controls, the bottleneck is the GitHub API rate limit, and parallelizing per-control collection via `asyncio.gather` is straightforward.
+**A:** The ledger append path is O(log n) using a Merkle Mountain Range peak accumulator plus a cached append file handle — measured at 25,591 appends/sec in the latest isolated run (`docs/BENCHMARKS.md`). SQLAlchemy abstracts the database so switching from SQLite to Postgres is a connection-string change. At 10,000 controls, the bottleneck is the GitHub API rate limit, and parallelizing per-control collection via `asyncio.gather` is straightforward.
 
 ## Q7: "Did AI write all of this? How much is yours?"
 
-**A:** Full details are in `docs/AI_TOOLS_DISCLOSURE.md`. The team designed the architecture, standards mappings, trust formula, and phased specifications, while AI tools (Z.ai Agent GLM-5.2 for build orders and Antigravity for implementation) generated artifacts against explicit contracts. Every module is verified by 51 backend tests (80% coverage), 2 frontend smoke tests, and real benchmarks.
+**A:** Full details are in `docs/AI_TOOLS_DISCLOSURE.md`. The team designed the architecture, standards mappings, trust formula, and phased specifications, while AI tools (Z.ai Agent GLM-5.2 for build orders and Antigravity for implementation) generated artifacts against explicit contracts. The codebase is verified by 80 passing backend tests (1 Windows-privilege symlink skip, 84% coverage), 2 frontend Vitest smoke tests + strict TypeScript build, and isolated benchmarks in `docs/BENCHMARKS.md`.
 
 ## Q8: "Why ISO 27001 and DPDP Act specifically?"
 
@@ -40,7 +40,7 @@ Crisp answers to the questions judges are most likely to ask.
 
 ## Q10: "What would you build next?"
 
-**A:** Three concrete next steps: (1) Automated drift alerts (webhooks/Slack) when a control regresses between scheduled runs. (2) Additional YAML rule packs for SOC 2, HIPAA, and NIST AI RMF. (3) Document-upload workflow for manual `document` evidence kinds so uploaded PDFs are SHA-256 hashed and ledgered alongside GitHub checks.
+**A:** Four natural next steps: (1) Authentication and role-based access control (RBAC) for auditor approvals and API endpoints. (2) Signed GitHub webhook ingestion (`X-Hub-Signature-256`) and automated drift alerts (Slack/email) when controls regress. (3) Document-upload workflow for manual `document` evidence kinds so uploaded PDFs are SHA-256 hashed and ledgered alongside GitHub checks. (4) Additional YAML rule packs for SOC 2, HIPAA, and NIST AI RMF.
 
 ## Tips for the Q&A
 

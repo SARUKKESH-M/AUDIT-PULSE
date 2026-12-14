@@ -13,7 +13,7 @@ Compliance frameworks are defined as YAML "rule packs" in `backend/app/rules/`. 
 
 A separate `mapping.yaml` declares cross-framework equivalences: e.g., ISO 27001 `A.5.1` maps to DPDP Act `§8` with similarity 0.85. This enables the **one proof, many laws** property — a single piece of evidence (such as `SECURITY.md`) satisfies multiple controls across frameworks.
 
-On first boot, if the database is empty, `load_all_rulepacks()` ingests the sample packs. Subsequent boots skip this (idempotent upsert). Adding a new framework is a single YAML file — no code changes.
+On first boot, if the database is empty, `load_all_rulepacks()` ingests the sample packs. Subsequent boots skip this (idempotent upsert). Adding a new framework is a single YAML file — no code changes. `_resolve_rule_path()` canonically resolves requested rule and mapping paths and restricts loading strictly inside `backend/app/rules/`.
 
 ## 2. The engine layer
 
@@ -73,7 +73,7 @@ The ledger is the cryptographic heart of AuditPulse. It is an append-only JSONL 
 
 **Self-contained verification**: the ledger stores payloads inline. `verify()` reads only the in-memory entries loaded from the JSONL file — no database access.
 
-**Demo route**: `POST /ledger/tamper/{seq}` forges an entry's leaf hash (the only place `"w"` file mode is used). The subsequent `GET /ledger/verify` returns `{"ok": false, "errors": [...]}`, demonstrating tamper detection live.
+**Demo route**: `POST /ledger/tamper/{seq}` forges an entry's leaf hash (the only place `"w"` file mode is used) and is blocked with HTTP `403` when `AUDITPULSE_ENVIRONMENT=production`. In development mode, the subsequent `GET /ledger/verify` returns `{"ok": false, "errors": [...]}` to demonstrate tamper detection live. The FastAPI `lifespan` manager also closes the cached ledger file handle in a `finally` block on shutdown.
 
 ### 2.5 Optimization (Phase 11)
 
@@ -136,10 +136,12 @@ All datetime fields use Python-side UTC (`datetime.now(timezone.utc)`). JSON col
 ## 5. Security and trust model
 
 - **Append-only ledger**: checks and approvals cannot be edited or deleted in normal operation.
-- **Tamper-evident**: any modification to a ledger entry is detectable by `verify()`.
+- **Tamper-evident**: any modification to a ledger entry is detectable by `verify()`. `POST /ledger/tamper/{seq}` is disabled (`403`) when `AUDITPULSE_ENVIRONMENT=production`.
 - **Human-in-the-loop**: the evaluator proposes findings; a human approves or rejects. No auto-certification.
 - **Content hashing**: evidence artifacts are SHA-256 hashed.
 - **Self-contained audit**: the ledger JSONL file is independently verifiable without the SQL database.
+- **API & configuration hardening**: `Settings` enforces the `AUDITPULSE_` prefix; `_read_yaml()` enforces canonical containment within `backend/app/rules/`; `unhandled_exception_handler` sanitizes `500` responses outside development and redacts tokens (`github_token`, `ghp_`, `github_pat_`, `Bearer`) in server logs; `SecurityHeadersMiddleware` sets `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Referrer-Policy: strict-origin-when-cross-origin`.
+- **Known security boundaries**: authentication, RBAC, and signed GitHub webhooks are not yet implemented; AuditPulse should run behind an authenticated gateway if exposed beyond local or trusted environments.
 
 ## 6. Standards referenced
 
