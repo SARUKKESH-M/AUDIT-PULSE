@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     trust_weight_freshness: float = 0.10
 
     model_config = SettingsConfigDict(
+        env_prefix="AUDITPULSE_",
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
