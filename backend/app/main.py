@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+import hmac
 import logging
 import re
 
@@ -10,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from starlette.datastructures import MutableHeaders
+from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core.config import settings
@@ -65,6 +66,9 @@ from app.services.summary_service import gather_dashboard, gather_run_history
 logger = logging.getLogger("auditpulse.api")
 
 _DEV_ENVIRONMENTS = frozenset({"development", "dev", "local", "test"})
+_DISABLED_PROD_PATHS = frozenset(
+    {"/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"}
+)
 _SECRET_PATTERN = re.compile(
     r"(gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|Bearer\s+[A-Za-z0-9._\-]+)",
     re.IGNORECASE,
@@ -86,7 +90,76 @@ def _redact_secrets(message: str) -> str:
     sanitized = _SECRET_PATTERN.sub("[REDACTED]", message)
     if settings.github_token:
         sanitized = sanitized.replace(settings.github_token, "[REDACTED]")
+    if settings.demo_api_key:
+        sanitized = sanitized.replace(settings.demo_api_key, "[REDACTED]")
     return sanitized
+
+
+def _is_valid_bearer_token(auth_header: str, expected_key: str) -> bool:
+    """Verify Authorization: Bearer <key> in constant time."""
+    expected = expected_key.strip()
+    if not expected or not auth_header:
+        return False
+    scheme, _, token = auth_header.strip().partition(" ")
+    if scheme.lower() != "bearer":
+        return False
+    provided = token.strip()
+    if not provided:
+        return False
+    return hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
+
+
+class DemoAccessMiddleware:
+    """Enforce shared demo Bearer key and hide API docs outside development."""
+
+    def __init__(self, asgi_app: ASGIApp) -> None:
+        self.app = asgi_app
+
+    async def __call__(
+        self,
+        scope: Scope,
+        receive: Receive,
+        send: Send,
+    ) -> None:
+        if scope["type"] != "http" or _is_development():
+            await self.app(scope, receive, send)
+            return
+
+        path = str(scope.get("path", ""))
+        method = str(scope.get("method", "GET")).upper()
+
+        if path in _DISABLED_PROD_PATHS:
+            response = JSONResponse(
+                status_code=404,
+                content=ErrorResponse(
+                    error="NotFound",
+                    detail="Not Found",
+                    status_code=404,
+                ).model_dump(),
+            )
+            await response(scope, receive, send)
+            return
+
+        if method == "OPTIONS" or (method == "GET" and path == "/health"):
+            await self.app(scope, receive, send)
+            return
+
+        headers = Headers(scope=scope)
+        auth_header = headers.get("authorization", "")
+        if not _is_valid_bearer_token(auth_header, settings.demo_api_key):
+            response = JSONResponse(
+                status_code=401,
+                content=ErrorResponse(
+                    error="Unauthorized",
+                    detail="Valid demo access key required.",
+                    status_code=401,
+                ).model_dump(),
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+            await response(scope, receive, send)
+            return
+
+        await self.app(scope, receive, send)
 
 
 class SecurityHeadersMiddleware:
@@ -118,6 +191,10 @@ class SecurityHeadersMiddleware:
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """Manage application startup and shutdown lifecycle."""
+    if not _is_development() and not settings.demo_api_key.strip():
+        raise RuntimeError(
+            "AUDITPULSE_DEMO_API_KEY must be set in production."
+        )
     await init_db()
     async with async_session_maker() as session:
         result = await session.execute(select(Framework))
@@ -137,15 +214,19 @@ app = FastAPI(
         "Continuous GRC — turns rules into daily checks, "
         "collects proof, locks results in a tamper-proof ledger."
     ),
+    docs_url="/docs" if _is_development() else None,
+    redoc_url="/redoc" if _is_development() else None,
+    openapi_url="/openapi.json" if _is_development() else None,
     lifespan=lifespan,
 )
 
+app.add_middleware(DemoAccessMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 app.add_middleware(SecurityHeadersMiddleware)
 

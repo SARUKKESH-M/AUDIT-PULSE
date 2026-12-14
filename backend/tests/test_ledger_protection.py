@@ -15,9 +15,11 @@ def test_tamper_endpoint_blocked_in_production(
     ledger = get_ledger()
     ledger.append("check", "c-prod-0", {"status": "pass"})
     monkeypatch.setattr(settings, "environment", "production")
+    monkeypatch.setattr(settings, "demo_api_key", "test-demo-key")
+    auth_headers = {"Authorization": "Bearer test-demo-key"}
 
     client = TestClient(app)
-    response = client.post("/ledger/tamper/0")
+    response = client.post("/ledger/tamper/0", headers=auth_headers)
 
     assert response.status_code == 403
     assert response.json() == {
@@ -26,7 +28,7 @@ def test_tamper_endpoint_blocked_in_production(
         "status_code": 403,
     }
 
-    verify_response = client.get("/ledger/verify")
+    verify_response = client.get("/ledger/verify", headers=auth_headers)
     assert verify_response.status_code == 200
     assert verify_response.json()["ok"] is True
 

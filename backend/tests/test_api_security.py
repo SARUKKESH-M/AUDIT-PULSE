@@ -29,6 +29,7 @@ async def test_production_exception_sanitized_and_logs_redacted(
     fake_ghp = "ghp_ExampleFakeToken1234567890"
     monkeypatch.setattr(settings, "environment", "production")
     monkeypatch.setattr(settings, "github_token", secret_token)
+    monkeypatch.setattr(settings, "demo_api_key", "test-demo-key")
 
     async def _boom(_session: AsyncSession) -> dict[str, object]:
         raise RuntimeError(
@@ -40,7 +41,10 @@ async def test_production_exception_sanitized_and_logs_redacted(
     caplog.set_level(logging.ERROR, logger="auditpulse.api")
 
     client = TestClient(app, raise_server_exceptions=False)
-    response = client.get("/dashboard")
+    response = client.get(
+        "/dashboard",
+        headers={"Authorization": "Bearer test-demo-key"},
+    )
 
     assert response.status_code == 500
     _assert_security_headers(response.headers)
@@ -97,11 +101,14 @@ async def test_http_and_validation_errors_preserved_in_production(
     """Production sanitization does not break HTTPException or 422 validation errors."""
     assert db_session is not None
     monkeypatch.setattr(settings, "environment", "production")
+    monkeypatch.setattr(settings, "demo_api_key", "test-demo-key")
+    auth_headers = {"Authorization": "Bearer test-demo-key"}
     client = TestClient(app)
 
     not_found_resp = client.post(
         "/checks/99999/approve",
         json={"approver": "auditor", "decision": "approved", "comment": ""},
+        headers=auth_headers,
     )
     assert not_found_resp.status_code == 400
     assert not_found_resp.json() == {
@@ -111,7 +118,11 @@ async def test_http_and_validation_errors_preserved_in_production(
     }
     _assert_security_headers(not_found_resp.headers)
 
-    validation_resp = client.post("/ledger/append", json={})
+    validation_resp = client.post(
+        "/ledger/append",
+        json={},
+        headers=auth_headers,
+    )
     assert validation_resp.status_code == 422
     assert "detail" in validation_resp.json()
     _assert_security_headers(validation_resp.headers)

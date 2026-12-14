@@ -1,14 +1,20 @@
 import { useEffect, useState } from 'react'
-import { Loader2, RefreshCw, ShieldCheck, XCircle } from 'lucide-react'
+import { Loader2, LogOut, RefreshCw, ShieldCheck, XCircle } from 'lucide-react'
 import {
   approveCheck,
+  clearStoredDemoKey,
   collectEvidence,
   evaluateChecks,
   getChecks,
   getDashboard,
+  getStoredDemoKey,
+  setStoredDemoKey,
+  UnauthorizedError,
+  verifyDemoKey,
 } from './api'
 import CheckTable from './components/CheckTable'
 import CollectPanel from './components/CollectPanel'
+import DemoAccessScreen from './components/DemoAccessScreen'
 import LedgerCard from './components/LedgerCard'
 import RiskBars from './components/RiskBars'
 import RunTable from './components/RunTable'
@@ -23,18 +29,41 @@ function gradeBadgeClass(grade: string): string {
 }
 
 export default function App() {
+  const [authenticated, setAuthenticated] = useState<boolean>(() =>
+    Boolean(getStoredDemoKey())
+  )
+  const [authError, setAuthError] = useState<string | null>(null)
   const [dashboard, setDashboard] = useState<Dashboard | null>(null)
   const [checks, setChecks] = useState<CheckItem[]>([])
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null)
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState<boolean>(() =>
+    Boolean(getStoredDemoKey())
+  )
   const [error, setError] = useState<string | null>(null)
   const [collectLoading, setCollectLoading] = useState(false)
+
+  function handleUnauthorized(message?: string) {
+    clearStoredDemoKey()
+    setAuthenticated(false)
+    setDashboard(null)
+    setChecks([])
+    setSelectedRunId(null)
+    setError(null)
+    setAuthError(
+      message ??
+        'Your demo session key is invalid or expired. Please sign in again.'
+    )
+  }
 
   async function loadChecks(runId: string) {
     try {
       const items = await getChecks(runId)
       setChecks(items)
     } catch (err) {
+      if (err instanceof UnauthorizedError) {
+        handleUnauthorized()
+        return
+      }
       setError(err instanceof Error ? err.message : 'Failed to load checks')
     }
   }
@@ -55,6 +84,10 @@ export default function App() {
         setChecks([])
       }
     } catch (err) {
+      if (err instanceof UnauthorizedError) {
+        handleUnauthorized()
+        return
+      }
       setError(
         err instanceof Error ? err.message : 'Failed to load dashboard'
       )
@@ -64,8 +97,29 @@ export default function App() {
   }
 
   useEffect(() => {
-    void loadDashboard()
-  }, [])
+    if (authenticated) {
+      void loadDashboard()
+    } else {
+      setLoading(false)
+    }
+  }, [authenticated])
+
+  async function handleUnlock(candidateKey: string) {
+    await verifyDemoKey(candidateKey)
+    setStoredDemoKey(candidateKey)
+    setAuthError(null)
+    setAuthenticated(true)
+  }
+
+  function handleLogout() {
+    clearStoredDemoKey()
+    setAuthenticated(false)
+    setDashboard(null)
+    setChecks([])
+    setSelectedRunId(null)
+    setError(null)
+    setAuthError(null)
+  }
 
   async function handleRunSelect(runId: string) {
     setSelectedRunId(runId)
@@ -80,6 +134,10 @@ export default function App() {
       await evaluateChecks(result.run_id)
       await loadDashboard(result.run_id)
     } catch (err) {
+      if (err instanceof UnauthorizedError) {
+        handleUnauthorized()
+        return
+      }
       setError(
         err instanceof Error ? err.message : 'Collect and evaluate failed'
       )
@@ -102,8 +160,18 @@ export default function App() {
       }
       await loadDashboard(selectedRunId)
     } catch (err) {
+      if (err instanceof UnauthorizedError) {
+        handleUnauthorized()
+        return
+      }
       setError(err instanceof Error ? err.message : 'Approval failed')
     }
+  }
+
+  if (!authenticated) {
+    return (
+      <DemoAccessScreen onUnlock={handleUnlock} initialError={authError} />
+    )
   }
 
   return (
@@ -132,6 +200,15 @@ export default function App() {
                 className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`}
               />
               Refresh
+            </button>
+            <button
+              type="button"
+              onClick={handleLogout}
+              aria-label="Log out"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-edge bg-cream text-navy text-xs font-semibold hover:border-fail hover:text-fail"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Log out
             </button>
             {dashboard && (
               <span
