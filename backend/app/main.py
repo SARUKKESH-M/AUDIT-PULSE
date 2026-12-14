@@ -2,12 +2,16 @@
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+import logging
+import re
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.datastructures import MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core.config import settings
 from app.core.database import async_session_maker, get_db, init_db
@@ -58,6 +62,59 @@ from app.services.rule_parser import load_all_rulepacks, load_mapping, load_rule
 from app.services.summary_service import gather_dashboard, gather_run_history
 
 
+logger = logging.getLogger("auditpulse.api")
+
+_DEV_ENVIRONMENTS = frozenset({"development", "dev", "local", "test"})
+_SECRET_PATTERN = re.compile(
+    r"(gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|Bearer\s+[A-Za-z0-9._\-]+)",
+    re.IGNORECASE,
+)
+_SECURITY_HEADERS: dict[str, str] = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+}
+
+
+def _is_development() -> bool:
+    """Return True only when running in an explicit development environment."""
+    return settings.environment.strip().lower() in _DEV_ENVIRONMENTS
+
+
+def _redact_secrets(message: str) -> str:
+    """Scrub configured tokens and common credential patterns from log output."""
+    sanitized = _SECRET_PATTERN.sub("[REDACTED]", message)
+    if settings.github_token:
+        sanitized = sanitized.replace(settings.github_token, "[REDACTED]")
+    return sanitized
+
+
+class SecurityHeadersMiddleware:
+    """Attach baseline HTTP security headers to all HTTP responses."""
+
+    def __init__(self, asgi_app: ASGIApp) -> None:
+        self.app = asgi_app
+
+    async def __call__(
+        self,
+        scope: Scope,
+        receive: Receive,
+        send: Send,
+    ) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_headers(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                for name, value in _SECURITY_HEADERS.items():
+                    headers.setdefault(name, value)
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """Manage application startup and shutdown lifecycle."""
@@ -90,6 +147,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(SecurityHeadersMiddleware)
 
 
 @app.exception_handler(HTTPException)
@@ -108,16 +166,34 @@ async def http_exception_handler(
 
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(
-    _request: Request,
+    request: Request,
     exc: Exception,
 ) -> JSONResponse:
-    """Return consistent JSON error payloads for unhandled server exceptions."""
-    payload = ErrorResponse(
-        error=exc.__class__.__name__,
-        detail=str(exc),
-        status_code=500,
+    """Return consistent JSON errors, sanitizing internal details outside development."""
+    logger.error(
+        "Unhandled %s on %s %s: %s",
+        exc.__class__.__name__,
+        request.method,
+        request.url.path,
+        _redact_secrets(str(exc)),
     )
-    return JSONResponse(status_code=500, content=payload.model_dump())
+    if _is_development():
+        payload = ErrorResponse(
+            error=exc.__class__.__name__,
+            detail=str(exc),
+            status_code=500,
+        )
+    else:
+        payload = ErrorResponse(
+            error="InternalServerError",
+            detail="An internal server error occurred.",
+            status_code=500,
+        )
+    return JSONResponse(
+        status_code=500,
+        content=payload.model_dump(),
+        headers=_SECURITY_HEADERS,
+    )
 
 
 @app.get("/", tags=["meta"])

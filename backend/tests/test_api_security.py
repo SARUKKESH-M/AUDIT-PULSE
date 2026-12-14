@@ -1,0 +1,152 @@
+"""Regression tests for production error sanitization and security response headers."""
+
+import logging
+
+from fastapi.testclient import TestClient
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import settings
+from app.main import app
+
+
+def _assert_security_headers(headers: dict[str, str] | object) -> None:
+    """Verify baseline security headers exist without an intrusive CSP header."""
+    assert headers["X-Content-Type-Options"] == "nosniff"
+    assert headers["X-Frame-Options"] == "DENY"
+    assert headers["Referrer-Policy"] == "strict-origin-when-cross-origin"
+    assert "Content-Security-Policy" not in headers
+
+
+async def test_production_exception_sanitized_and_logs_redacted(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Production 500 responses hide exception types, paths, SQL details, and secrets."""
+    assert db_session is not None
+    secret_token = "synthetic-test-token-value"
+    fake_ghp = "ghp_ExampleFakeToken1234567890"
+    monkeypatch.setattr(settings, "environment", "production")
+    monkeypatch.setattr(settings, "github_token", secret_token)
+
+    async def _boom(_session: AsyncSession) -> dict[str, object]:
+        raise RuntimeError(
+            f"SELECT * FROM checks failed at C:/private/secret.db "
+            f"with token={secret_token} and {fake_ghp}"
+        )
+
+    monkeypatch.setattr("app.main.gather_dashboard", _boom)
+    caplog.set_level(logging.ERROR, logger="auditpulse.api")
+
+    client = TestClient(app, raise_server_exceptions=False)
+    response = client.get("/dashboard")
+
+    assert response.status_code == 500
+    _assert_security_headers(response.headers)
+    assert response.json() == {
+        "error": "InternalServerError",
+        "detail": "An internal server error occurred.",
+        "status_code": 500,
+    }
+    raw_body = response.text
+    for sensitive in (
+        "RuntimeError",
+        "SELECT * FROM",
+        "secret.db",
+        secret_token,
+        fake_ghp,
+        "Traceback",
+    ):
+        assert sensitive not in raw_body
+
+    assert "[REDACTED]" in caplog.text
+    assert secret_token not in caplog.text
+    assert fake_ghp not in caplog.text
+
+
+async def test_development_exception_preserves_debug_details(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Development mode preserves exception class and message inside ErrorResponse."""
+    assert db_session is not None
+    monkeypatch.setattr(settings, "environment", "development")
+
+    async def _boom(_session: AsyncSession) -> dict[str, object]:
+        raise ValueError("debug failure in dashboard service")
+
+    monkeypatch.setattr("app.main.gather_dashboard", _boom)
+
+    client = TestClient(app, raise_server_exceptions=False)
+    response = client.get("/dashboard")
+
+    assert response.status_code == 500
+    _assert_security_headers(response.headers)
+    assert response.json() == {
+        "error": "ValueError",
+        "detail": "debug failure in dashboard service",
+        "status_code": 500,
+    }
+
+
+async def test_http_and_validation_errors_preserved_in_production(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Production sanitization does not break HTTPException or 422 validation errors."""
+    assert db_session is not None
+    monkeypatch.setattr(settings, "environment", "production")
+    client = TestClient(app)
+
+    not_found_resp = client.post(
+        "/checks/99999/approve",
+        json={"approver": "auditor", "decision": "approved", "comment": ""},
+    )
+    assert not_found_resp.status_code == 400
+    assert not_found_resp.json() == {
+        "error": "HTTPException",
+        "detail": "check 99999 not found",
+        "status_code": 400,
+    }
+    _assert_security_headers(not_found_resp.headers)
+
+    validation_resp = client.post("/ledger/append", json={})
+    assert validation_resp.status_code == 422
+    assert "detail" in validation_resp.json()
+    _assert_security_headers(validation_resp.headers)
+
+
+async def test_security_headers_present_on_api_responses(
+    db_session: AsyncSession,
+) -> None:
+    """Baseline security headers are attached consistently to successful endpoints."""
+    assert db_session is not None
+    client = TestClient(app)
+
+    for path in ("/", "/health", "/ledger", "/dashboard"):
+        response = client.get(path)
+        assert response.status_code == 200
+        _assert_security_headers(response.headers)
+
+
+def test_cors_behavior_preserved_with_security_headers() -> None:
+    """CORS headers and preflight responses still work alongside security headers."""
+    client = TestClient(app)
+    origin = "http://localhost:5173"
+
+    get_resp = client.get("/health", headers={"Origin": origin})
+    assert get_resp.status_code == 200
+    assert get_resp.headers.get("access-control-allow-origin") == origin
+    _assert_security_headers(get_resp.headers)
+
+    preflight = client.options(
+        "/health",
+        headers={
+            "Origin": origin,
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+    assert preflight.status_code == 200
+    assert preflight.headers.get("access-control-allow-origin") == origin
+    _assert_security_headers(preflight.headers)
