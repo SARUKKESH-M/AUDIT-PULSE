@@ -12,16 +12,38 @@ from app.models.db import Control, ControlMapping, Framework
 RULES_DIR = Path(__file__).resolve().parent.parent / "rules"
 
 
+def _resolve_rule_path(path: str | Path) -> Path:
+    """Resolve a rule path canonically and enforce containment inside RULES_DIR."""
+    raw = str(path)
+    if not raw or "\x00" in raw:
+        raise ValueError("Invalid rule file path.")
+
+    rules_root = RULES_DIR.resolve()
+    candidate = Path(raw)
+    target = candidate if candidate.is_absolute() else rules_root / candidate
+    try:
+        resolved = target.resolve()
+    except OSError as exc:
+        raise ValueError("Invalid rule file path.") from exc
+
+    if resolved == rules_root or not resolved.is_relative_to(rules_root):
+        raise ValueError(
+            "Invalid rule file path: must reside inside the rules directory."
+        )
+    return resolved
+
+
 def _read_yaml(path: str | Path) -> dict[str, Any]:
-    """Load a YAML file relative to RULES_DIR or by absolute path."""
-    candidate = Path(path)
-    resolved = candidate if candidate.is_absolute() else RULES_DIR / candidate
+    """Load a YAML file strictly contained within RULES_DIR."""
+    resolved = _resolve_rule_path(path)
     if not resolved.exists():
-        raise FileNotFoundError(f"Rule file not found: {resolved}")
+        raise FileNotFoundError(f"Rule file not found: {resolved.name}")
+    if not resolved.is_file():
+        raise ValueError("Invalid rule file path: expected a YAML file.")
     with resolved.open("r", encoding="utf-8") as handle:
         data = yaml.safe_load(handle)
     if not isinstance(data, dict):
-        raise ValueError(f"Expected YAML mapping at top level in {resolved}")
+        raise ValueError(f"Expected YAML mapping at top level in {resolved.name}")
     return data
 
 
