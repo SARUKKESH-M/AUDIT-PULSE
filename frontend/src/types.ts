@@ -151,3 +151,88 @@ export interface AuthSessionResponse {
 export interface LogoutResponse {
   logged_out: boolean
 }
+
+export interface EvidenceDetail {
+  id: number
+  source: string
+  control_id: number
+  control_code: string
+  control_title: string
+  framework_code: string
+  spec_kind: string
+  status: string
+  content_hash: string
+  collected_at: string
+  raw: Record<string, unknown>
+  detail: string
+  run_id: string
+}
+
+export interface ControlMapping {
+  mapping_id: number
+  this_control_id: number
+  this_control_code: string
+  this_framework_code: string
+  other_control_id: number
+  other_control_code: string
+  other_framework_code: string
+  other_control_title: string
+  similarity: number
+  note: string
+}
+
+export interface DriftChange {
+  control_code: string
+  control_title: string
+  change_type: string
+  status_a: string
+  status_b: string
+  direction: string
+}
+
+export interface DriftSummary {
+  total_compared: number
+  improvements: number
+  regressions: number
+  unchanged: number
+}
+
+export interface DriftReport {
+  run_a: string
+  run_b: string
+  drift_detected: boolean
+  summary: DriftSummary
+  changes: DriftChange[]
+}
+
+export interface FrameworkSummary {
+  id: number
+  code: string
+  name: string
+  version: string
+  description: string
+  control_count: number
+}
+
+export interface FrameworkControl {
+  id: number
+  framework_code: string
+  code: string
+  title: string
+  description: string
+  criticality: number
+  evidence_kind: string
+  evidence_spec: Record<string, unknown>
+  created_at: string
+}
+
+export interface LedgerEntry {
+  seq: number
+  timestamp: string
+  payload_type: string
+  payload_id: string
+  payload_hash: string
+  leaf_hash: string
+  prev_leaf_hash: string
+  merkle_root: string
+}

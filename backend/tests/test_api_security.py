@@ -188,3 +188,38 @@ def test_cors_behavior_preserved_with_security_headers() -> None:
     assert preflight.status_code == 200
     assert preflight.headers.get("access-control-allow-origin") == origin
     _assert_security_headers(preflight.headers)
+
+
+async def test_cors_exposes_content_disposition_on_report_endpoints(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CORS responses expose Content-Disposition so cross-origin clients can read filenames."""
+    from app.services.evaluator import evaluate_evidence
+    from app.services.github_adapter import collect_evidence_for_framework
+    from app.services.rule_parser import load_rulepack
+
+    await load_rulepack(db_session, "iso27001.yaml")
+    evidence_list = await collect_evidence_for_framework(
+        db_session, "test/cors-repo", "ISO27001"
+    )
+    run_id = evidence_list[0].run_id
+    await evaluate_evidence(db_session, run_id)
+
+    auth_headers = await _create_prod_auth_headers(db_session, monkeypatch)
+    origin = "http://localhost:5173"
+    client = TestClient(app)
+
+    for ext in ("csv", "pdf"):
+        resp = client.get(
+            f"/reports/audit.{ext}?run_id={run_id}",
+            headers={**auth_headers, "Origin": origin},
+        )
+        assert resp.status_code == 200
+        assert resp.headers.get("access-control-allow-origin") == origin
+        exposed = resp.headers.get("access-control-expose-headers", "")
+        assert "Content-Disposition" in exposed
+        assert f"auditpulse_{run_id}.{ext}" in resp.headers.get(
+            "content-disposition", ""
+        )
+        _assert_security_headers(resp.headers)

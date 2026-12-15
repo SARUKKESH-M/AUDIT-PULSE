@@ -1,6 +1,16 @@
 import { useState } from 'react'
-import { CheckCircle2, FileText, Loader2, XCircle } from 'lucide-react'
+import { CheckCircle2, FileText, XCircle } from 'lucide-react'
 import type { CheckItem } from '../types'
+import {
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  Input,
+  Skeleton,
+  StatusPill,
+  Textarea,
+} from './ui'
 
 interface CheckTableProps {
   checks: CheckItem[]
@@ -10,6 +20,9 @@ interface CheckTableProps {
     decision: 'approved' | 'rejected',
     comment: string
   ) => Promise<void>
+  selectedRunLabel?: string | null
+  defaultApprover?: string
+  loading?: boolean
 }
 
 type FilterTab = 'all' | 'pass' | 'fail' | 'pending'
@@ -18,23 +31,25 @@ function truncateTitle(title: string): string {
   return title.length > 40 ? `${title.slice(0, 40)}...` : title
 }
 
-function statusBadgeClass(status: CheckItem['status']): string {
-  if (status === 'pass') return 'bg-pass/10 text-pass'
-  if (status === 'fail') return 'bg-fail/10 text-fail'
-  return 'bg-error/10 text-error'
+function riskBadgeVariant(
+  level: 'low' | 'medium' | 'high' | 'critical'
+): 'success' | 'cream' | 'accent' | 'obsidian' {
+  if (level === 'critical') return 'obsidian'
+  if (level === 'high') return 'accent'
+  if (level === 'medium') return 'cream'
+  return 'success'
 }
 
-function riskBadgeClass(level: 'low' | 'medium' | 'high' | 'critical'): string {
-  if (level === 'critical') return 'bg-fail/10 text-fail'
-  if (level === 'high') return 'bg-error/10 text-error'
-  if (level === 'medium') return 'bg-amber/10 text-amber'
-  return 'bg-pass/10 text-pass'
-}
-
-export default function CheckTable({ checks, onApprove }: CheckTableProps) {
+export default function CheckTable({
+  checks,
+  onApprove,
+  selectedRunLabel = null,
+  defaultApprover = 'reviewer',
+  loading = false,
+}: CheckTableProps) {
   const [filter, setFilter] = useState<FilterTab>('all')
   const [approvingId, setApprovingId] = useState<number | null>(null)
-  const [approverName, setApproverName] = useState('reviewer')
+  const [approverName, setApproverName] = useState(defaultApprover)
   const [comment, setComment] = useState('')
   const [submitting, setSubmitting] = useState(false)
 
@@ -64,40 +79,51 @@ export default function CheckTable({ checks, onApprove }: CheckTableProps) {
     checkId: number,
     decision: 'approved' | 'rejected'
   ) {
-    const cleanApprover = approverName.trim() || 'reviewer'
+    const cleanApprover = approverName.trim() || defaultApprover || 'reviewer'
     setSubmitting(true)
     try {
       await onApprove(checkId, cleanApprover, decision, comment.trim())
       setApprovingId(null)
       setComment('')
-      setApproverName('reviewer')
+      setApproverName(defaultApprover)
     } finally {
       setSubmitting(false)
     }
   }
 
   return (
-    <section className="bg-paper rounded-lg shadow-sm p-6 border border-edge">
+    <Card>
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-4">
-        <div className="flex items-center gap-2">
-          <FileText className="w-4 h-4 text-amber" />
-          <h2 className="text-sm font-semibold text-muted uppercase tracking-wide">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <FileText className="w-4 h-4 text-accent" />
+          <h2 className="text-sm font-semibold text-obsidian uppercase tracking-wider">
             Checks
           </h2>
+          {selectedRunLabel && (
+            <Badge variant="neutral" className="font-mono">
+              {selectedRunLabel}
+            </Badge>
+          )}
         </div>
 
-        <div className="flex flex-wrap gap-2">
+        <div
+          className="flex flex-wrap gap-2"
+          role="tablist"
+          aria-label="Filter checks"
+        >
           {tabs.map((tab) => {
             const active = filter === tab.key
             return (
               <button
                 key={tab.key}
                 type="button"
+                role="tab"
+                aria-selected={active}
                 onClick={() => setFilter(tab.key)}
-                className={`px-3 py-1.5 rounded text-xs font-semibold transition-colors ${
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                   active
-                    ? 'bg-navy text-white'
-                    : 'bg-cream text-muted hover:bg-navy/5'
+                    ? 'bg-obsidian text-surface'
+                    : 'bg-pearl text-obsidian/70 hover:bg-obsidian/8 hover:text-obsidian'
                 }`}
               >
                 {tab.label} ({tab.count})
@@ -107,22 +133,30 @@ export default function CheckTable({ checks, onApprove }: CheckTableProps) {
         </div>
       </div>
 
-      {filteredChecks.length === 0 ? (
-        <p className="text-sm text-muted py-6 text-center">
-          No checks for this run. Select a run above or collect new evidence.
-        </p>
+      {loading ? (
+        <div className="space-y-3 py-2">
+          <Skeleton className="h-10 w-full" />
+          <Skeleton className="h-10 w-full" />
+          <Skeleton className="h-10 w-full" />
+        </div>
+      ) : filteredChecks.length === 0 ? (
+        <EmptyState
+          icon={<FileText className="w-5 h-5" />}
+          title="No matching checks"
+          description="No checks for this run. Select a run above or collect new evidence."
+        />
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="table-sticky-header border-b border-edge text-xs text-muted uppercase">
-                <th className="py-2.5 pr-4 font-semibold">Control</th>
-                <th className="py-2.5 pr-4 font-semibold">Title</th>
-                <th className="py-2.5 pr-4 font-semibold">Status</th>
-                <th className="py-2.5 pr-4 font-semibold">Risk</th>
-                <th className="py-2.5 pr-4 font-semibold">Owner</th>
-                <th className="py-2.5 pr-4 font-semibold">Due</th>
-                <th className="py-2.5 font-semibold">Approval</th>
+              <tr className="table-sticky-header border-b border-obsidian/15 text-[11px] font-semibold uppercase tracking-wider text-obsidian/60">
+                <th className="py-2.5 pr-4">Control</th>
+                <th className="py-2.5 pr-4">Title</th>
+                <th className="py-2.5 pr-4">Status</th>
+                <th className="py-2.5 pr-4">Risk</th>
+                <th className="py-2.5 pr-4">Owner</th>
+                <th className="py-2.5 pr-4">Due</th>
+                <th className="py-2.5">Approval</th>
               </tr>
             </thead>
             <tbody>
@@ -131,61 +165,58 @@ export default function CheckTable({ checks, onApprove }: CheckTableProps) {
                 return (
                   <tr
                     key={check.id}
-                    className="border-b border-edge odd:bg-cream even:bg-paper hover:bg-amber/5 align-top"
+                    className="border-b border-obsidian/10 odd:bg-pearl/60 even:bg-surface hover:bg-cream/35 align-top transition-colors"
                   >
                     <td className="py-3 pr-4 whitespace-nowrap">
                       <div className="flex items-center gap-2">
-                        <span className="font-mono text-sm font-semibold text-navy">
+                        <span className="font-mono text-sm font-semibold text-obsidian">
                           {check.control_code}
                         </span>
-                        <span className="bg-navy/10 text-navy px-1.5 py-0.5 rounded text-xs font-medium">
-                          {check.framework_code}
-                        </span>
+                        <Badge variant="neutral">{check.framework_code}</Badge>
                       </div>
                     </td>
-                    <td className="py-3 pr-4 text-sm text-navy">
+                    <td
+                      className="py-3 pr-4 text-sm text-obsidian"
+                      title={check.control_title}
+                    >
                       {truncateTitle(check.control_title)}
                     </td>
                     <td className="py-3 pr-4 whitespace-nowrap">
-                      <span
-                        className={`px-2 py-0.5 rounded text-xs font-bold uppercase ${statusBadgeClass(
-                          check.status
-                        )}`}
-                      >
-                        {check.status.toUpperCase()}
-                      </span>
+                      <StatusPill
+                        status={check.status}
+                        label={check.status.toUpperCase()}
+                      />
                     </td>
                     <td className="py-3 pr-4 whitespace-nowrap">
                       {check.risk_score ? (
                         <div className="inline-flex items-center gap-1.5">
-                          <span
-                            className={`px-2 py-0.5 rounded text-xs font-semibold capitalize ${riskBadgeClass(
-                              check.risk_score.level
-                            )}`}
+                          <Badge
+                            variant={riskBadgeVariant(check.risk_score.level)}
+                            className="capitalize"
                           >
                             {check.risk_score.level}
-                          </span>
-                          <span className="text-xs font-mono text-muted">
+                          </Badge>
+                          <span className="text-xs font-mono text-obsidian/65">
                             {check.risk_score.score}
                           </span>
                         </div>
                       ) : (
-                        <span className="text-muted">—</span>
+                        <span className="text-obsidian/45">—</span>
                       )}
                     </td>
-                    <td className="py-3 pr-4 text-sm text-muted whitespace-nowrap">
+                    <td className="py-3 pr-4 text-sm text-obsidian/70 whitespace-nowrap">
                       {check.risk_score?.owner ?? '—'}
                     </td>
-                    <td className="py-3 pr-4 text-sm font-mono text-muted whitespace-nowrap">
+                    <td className="py-3 pr-4 text-sm font-mono text-obsidian/70 whitespace-nowrap">
                       {check.risk_score?.due_date ?? '—'}
                     </td>
                     <td className="py-3 min-w-[200px]">
                       {check.approval ? (
                         <span
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-semibold ${
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold ${
                             check.approval.decision === 'approved'
-                              ? 'bg-pass/10 text-pass'
-                              : 'bg-fail/10 text-fail'
+                              ? 'bg-deepgreen/12 text-deepgreen border border-deepgreen/25'
+                              : 'bg-obsidian text-surface border border-obsidian'
                           }`}
                         >
                           {check.approval.decision === 'approved' ? (
@@ -197,71 +228,68 @@ export default function CheckTable({ checks, onApprove }: CheckTableProps) {
                         </span>
                       ) : check.status === 'fail' || check.status === 'error' ? (
                         isEditing ? (
-                          <div className="space-y-2 bg-paper p-2.5 rounded border border-edge">
-                            <input
+                          <div className="space-y-2.5 bg-surface p-3 rounded-md border border-obsidian/15 shadow-card">
+                            <Input
                               type="text"
                               value={approverName}
                               onChange={(e) => setApproverName(e.target.value)}
                               placeholder="Approver name"
                               aria-label="Approver"
-                              className="w-full px-2 py-1 text-xs rounded border border-edge bg-cream text-navy focus:outline-none focus:border-amber"
+                              className="py-1 text-xs"
                             />
-                            <textarea
+                            <Textarea
                               value={comment}
                               onChange={(e) => setComment(e.target.value)}
                               placeholder="Remediation note..."
                               aria-label="Comment"
                               rows={2}
-                              className="w-full px-2 py-1 text-xs rounded border border-edge bg-cream text-navy focus:outline-none focus:border-amber"
+                              className="py-1 text-xs"
                             />
-                            <div className="flex items-center gap-2">
-                              <button
-                                type="button"
-                                disabled={submitting}
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Button
+                                variant="success"
+                                size="sm"
+                                loading={submitting}
                                 onClick={() => handleSubmit(check.id, 'approved')}
-                                className="inline-flex items-center gap-1 bg-pass text-white px-2.5 py-1 rounded text-xs font-semibold hover:bg-pass/90 disabled:opacity-50"
                               >
-                                {submitting && (
-                                  <Loader2 className="w-3 h-3 animate-spin" />
-                                )}
                                 Approve
-                              </button>
-                              <button
-                                type="button"
-                                disabled={submitting}
+                              </Button>
+                              <Button
+                                variant="dark"
+                                size="sm"
+                                loading={submitting}
                                 onClick={() => handleSubmit(check.id, 'rejected')}
-                                className="inline-flex items-center gap-1 bg-fail text-white px-2.5 py-1 rounded text-xs font-semibold hover:bg-fail/90 disabled:opacity-50"
                               >
                                 Reject
-                              </button>
-                              <button
-                                type="button"
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
                                 disabled={submitting}
                                 onClick={() => {
                                   setApprovingId(null)
                                   setComment('')
                                 }}
-                                className="text-xs text-muted hover:text-navy px-1.5 py-1"
                               >
                                 Cancel
-                              </button>
+                              </Button>
                             </div>
                           </div>
                         ) : (
-                          <button
-                            type="button"
+                          <Button
+                            variant="primary"
+                            size="sm"
                             onClick={() => {
                               setApprovingId(check.id)
-                              setApproverName('reviewer')
+                              setApproverName(defaultApprover)
                               setComment('')
                             }}
-                            className="bg-amber text-white px-3 py-1 rounded text-xs font-semibold hover:bg-amber/90"
                           >
                             Review
-                          </button>
+                          </Button>
                         )
                       ) : (
-                        <span className="text-muted">—</span>
+                        <span className="text-obsidian/45">—</span>
                       )}
                     </td>
                   </tr>
@@ -271,6 +299,6 @@ export default function CheckTable({ checks, onApprove }: CheckTableProps) {
           </table>
         </div>
       )}
-    </section>
+    </Card>
   )
 }

@@ -2,26 +2,43 @@
 @tailwind components;
 @tailwind utilities;
 
-body {
-  @apply bg-cream text-navy font-sans antialiased text-sm;
+@layer base {
+  html {
+    background-color: #F2F1ED;
+    color: #161616;
+  }
+
+  body {
+    @apply bg-pearl text-obsidian font-sans antialiased text-sm selection:bg-accent/20 selection:text-obsidian;
+  }
+
+  h1,
+  h2,
+  h3 {
+    @apply font-display tracking-tight;
+  }
 }
 
-/* Custom scrollbar: thin, warm gray */
+/* Custom scrollbar using approved Pearl + Obsidian opacity */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #f5f1ea;
+  background: #F2F1ED;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #e4e0d8;
+  background: rgba(22, 22, 22, 0.22);
   border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(22, 22, 22, 0.36);
 }
 
 /* Table sticky header */
 .table-sticky-header {
-  @apply sticky top-0 bg-paper z-10;
+  @apply sticky top-0 bg-surface z-10;
 }

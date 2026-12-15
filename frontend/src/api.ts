@@ -4,9 +4,15 @@ import type {
   AuthUser,
   CheckItem,
   CollectResult,
+  ControlMapping,
   Dashboard,
+  DriftReport,
   EvaluateResult,
+  EvidenceDetail,
+  FrameworkControl,
+  FrameworkSummary,
   GoogleNonceResponse,
+  LedgerEntry,
   LedgerVerifyResponse,
   LogoutResponse,
 } from './types'
@@ -15,6 +21,10 @@ const API_BASE =
   import.meta.env.VITE_API_URL !== undefined
     ? import.meta.env.VITE_API_URL
     : 'http://localhost:8000'
+
+export function buildApiUrl(path: string): string {
+  return API_BASE ? `${API_BASE}${path}` : `/api${path}`
+}
 
 export const SESSION_TOKEN_STORAGE_KEY = 'auditpulse_session_token'
 
@@ -76,7 +86,7 @@ async function apiFetch<T>(
   overrideKey?: string,
   skipAuth?: boolean
 ): Promise<T> {
-  const url = API_BASE ? `${API_BASE}${path}` : `/api${path}`
+  const url = buildApiUrl(path)
   const token = skipAuth ? null : overrideKey?.trim() || getStoredSessionToken()
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -148,8 +158,9 @@ export async function getDashboard(): Promise<Dashboard> {
   return apiFetch<Dashboard>('/dashboard')
 }
 
-export async function getChecks(runId: string): Promise<CheckItem[]> {
-  return apiFetch<CheckItem[]>(`/checks?run_id=${encodeURIComponent(runId)}`)
+export async function getChecks(runId?: string): Promise<CheckItem[]> {
+  const query = runId ? `?run_id=${encodeURIComponent(runId)}` : ''
+  return apiFetch<CheckItem[]>(`/checks${query}`)
 }
 
 export async function approveCheck(
@@ -183,4 +194,51 @@ export async function evaluateChecks(runId: string): Promise<EvaluateResult> {
 
 export async function verifyLedger(): Promise<LedgerVerifyResponse> {
   return apiFetch<LedgerVerifyResponse>('/ledger/verify')
+}
+
+export async function getLedgerEntries(): Promise<LedgerEntry[]> {
+  return apiFetch<LedgerEntry[]>('/ledger')
+}
+
+export async function getEvidenceList(filters?: {
+  run_id?: string
+  framework_code?: string
+}): Promise<EvidenceDetail[]> {
+  const params = new URLSearchParams()
+  if (filters?.run_id) params.set('run_id', filters.run_id)
+  if (filters?.framework_code) params.set('framework_code', filters.framework_code)
+  const query = params.toString()
+  return apiFetch<EvidenceDetail[]>(query ? `/evidence?${query}` : '/evidence')
+}
+
+export async function getEvidenceDetail(
+  evidenceId: number
+): Promise<EvidenceDetail> {
+  return apiFetch<EvidenceDetail>(`/evidence/${evidenceId}`)
+}
+
+export async function getControlMappings(
+  controlId: number
+): Promise<ControlMapping[]> {
+  return apiFetch<ControlMapping[]>(`/controls/${controlId}/mappings`)
+}
+
+export async function getDriftReport(
+  runA: string,
+  runB: string
+): Promise<DriftReport> {
+  const params = new URLSearchParams({ run_a: runA, run_b: runB })
+  return apiFetch<DriftReport>(`/drift?${params.toString()}`)
+}
+
+export async function getFrameworks(): Promise<FrameworkSummary[]> {
+  return apiFetch<FrameworkSummary[]>('/frameworks')
+}
+
+export async function getFrameworkControls(
+  frameworkCode: string
+): Promise<FrameworkControl[]> {
+  return apiFetch<FrameworkControl[]>(
+    `/frameworks/${encodeURIComponent(frameworkCode)}/controls`
+  )
 }
