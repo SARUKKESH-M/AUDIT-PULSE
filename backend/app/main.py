@@ -861,6 +861,41 @@ async def _build_scan_status_out(
     )
 
 
+async def _authorize_document_access(
+    session: AsyncSession,
+    *,
+    document_id: int,
+    principal: AuthenticatedPrincipal,
+    action_label: str,
+) -> EvidenceDocument:
+    """Resolve DB role and enforce ADMIN or uploader ownership before document access."""
+    role_record = await ensure_user_role(
+        session,
+        subject=principal.subject,
+        verified_email=principal.email,
+        email_verified=True,
+    )
+    if role_record.role not in VALID_ROLES:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Caller is not authorized to {action_label}.",
+        )
+
+    doc = await session.get(EvidenceDocument, document_id)
+    if doc is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Evidence document {document_id} not found.",
+        )
+
+    if role_record.role != ROLE_ADMIN and doc.uploaded_by_subject != principal.subject:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Caller is not authorized to {action_label}.",
+        )
+    return doc
+
+
 @app.get(
     "/evidence/documents/{document_id}/scan-status",
     tags=["evidence"],
@@ -872,24 +907,12 @@ async def get_document_scan_status(
     session: AsyncSession = Depends(get_db),
 ) -> DocumentScanStatusOut:
     """Return quarantine antivirus scan status for a manually uploaded document."""
-    role_record = await ensure_user_role(
+    doc = await _authorize_document_access(
         session,
-        subject=principal.subject,
-        verified_email=principal.email,
-        email_verified=True,
+        document_id=document_id,
+        principal=principal,
+        action_label="view document scan status",
     )
-    if role_record.role not in VALID_ROLES:
-        raise HTTPException(
-            status_code=403,
-            detail="Caller is not authorized to view document scan status.",
-        )
-
-    doc = await session.get(EvidenceDocument, document_id)
-    if doc is None:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Evidence document {document_id} not found.",
-        )
     return await _build_scan_status_out(session, doc)
 
 
@@ -905,17 +928,12 @@ async def queue_document_scan_retry(
     session: AsyncSession = Depends(get_db),
 ) -> DocumentScanStatusOut:
     """Queue or retry an antivirus scan job without bypassing ClamAV."""
-    role_record = await ensure_user_role(
+    await _authorize_document_access(
         session,
-        subject=principal.subject,
-        verified_email=principal.email,
-        email_verified=True,
+        document_id=document_id,
+        principal=principal,
+        action_label="trigger document scans",
     )
-    if role_record.role not in VALID_ROLES:
-        raise HTTPException(
-            status_code=403,
-            detail="Caller is not authorized to trigger document scans.",
-        )
 
     try:
         job = await enqueue_scan_job(

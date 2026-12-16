@@ -17,7 +17,7 @@ from typing import Any, Callable
 
 import httpx
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -32,6 +32,8 @@ from app.models import (
     Evidence,
     EvidenceDocument,
     Framework,
+    LedgerEntryRecord,
+    LedgerOutbox,
     RiskScore,
     ScanJob,
     UserRole,
@@ -1242,3 +1244,154 @@ def test_live_clamd_integration_if_available(tmp_path: Path) -> None:
     assert clean_res.verdict == ScanVerdict.CLEAN
     assert eicar_res.verdict == ScanVerdict.INFECTED
     assert eicar_res.signature
+
+
+async def test_document_scan_status_and_retry_ownership_authorization(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Enforce ADMIN-or-uploader ownership on scan-status and scan-retry without side effects."""
+    ctrl = await _seed_control(db_session)
+
+    owner_headers = await _issue_auth(
+        db_session,
+        monkeypatch,
+        subject="owner-user-sub",
+        email="owner.user@example.com",
+        role="USER",
+    )
+    other_user_headers = await _issue_auth(
+        db_session,
+        monkeypatch,
+        subject="other-user-sub",
+        email="other.user@example.com",
+        role="USER",
+    )
+    admin_headers = await _issue_auth(
+        db_session,
+        monkeypatch,
+        subject="admin-reviewer-sub",
+        email="admin.reviewer@example.com",
+        role="ADMIN",
+    )
+
+    async with _async_client() as ac:
+        upload_resp = await ac.post(
+            "/evidence/upload",
+            headers=owner_headers,
+            data={"control_id": str(ctrl.id)},
+            files={"file": ("owner_doc.pdf", _make_pdf(b"Owner private proof"), "application/pdf")},
+        )
+        assert upload_resp.status_code == 201
+        doc_id = upload_resp.json()["document_id"]
+        sha256_hash = upload_resp.json()["sha256_hash"]
+
+        # Move doc to retry-eligible SCAN_ERROR with terminal FAILED prior job
+        await db_session.rollback()
+        doc = await db_session.get(EvidenceDocument, doc_id)
+        initial_job = (
+            await db_session.execute(select(ScanJob).where(ScanJob.document_id == doc_id))
+        ).scalar_one()
+        assert doc is not None
+        initial_job_id = initial_job.id
+        doc.lifecycle_status = "SCAN_ERROR"
+        doc.scan_outcome = "ERROR"
+        initial_job.status = "FAILED"
+        initial_job.attempt_count = initial_job.max_attempts
+        await db_session.commit()
+
+        async def _snapshot_counts() -> tuple[int, int, int]:
+            jobs = int((await db_session.execute(select(func.count(ScanJob.id)))).scalar_one())
+            ledger_rows = int(
+                (await db_session.execute(select(func.count(LedgerEntryRecord.seq)))).scalar_one()
+            )
+            outbox_rows = int(
+                (await db_session.execute(select(func.count(LedgerOutbox.id)))).scalar_one()
+            )
+            return jobs, ledger_rows, outbox_rows
+
+        baseline_counts = await _snapshot_counts()
+
+        # 1. GET scan-status matrix
+        unauth_status = await ac.get(f"/evidence/documents/{doc_id}/scan-status")
+        assert unauth_status.status_code == 401
+        assert sha256_hash not in unauth_status.text
+        assert "SCAN_ERROR" not in unauth_status.text
+
+        spoofed_headers = {
+            **other_user_headers,
+            "X-User-Subject": "owner-user-sub",
+            "X-User-Role": "ADMIN",
+        }
+        other_status = await ac.get(
+            f"/evidence/documents/{doc_id}/scan-status",
+            headers=spoofed_headers,
+        )
+        assert other_status.status_code == 403
+        assert sha256_hash not in other_status.text
+        assert "SCAN_ERROR" not in other_status.text
+
+        own_status = await ac.get(
+            f"/evidence/documents/{doc_id}/scan-status",
+            headers=owner_headers,
+        )
+        assert own_status.status_code == 200
+        assert own_status.json()["document_id"] == doc_id
+        assert own_status.json()["sha256_hash"] == sha256_hash
+
+        admin_status = await ac.get(
+            f"/evidence/documents/{doc_id}/scan-status",
+            headers=admin_headers,
+        )
+        assert admin_status.status_code == 200
+        assert admin_status.json()["document_id"] == doc_id
+
+        assert await _snapshot_counts() == baseline_counts
+
+        # 2. POST scan-retry unauthorized checks produce zero side effects
+        unauth_retry = await ac.post(f"/evidence/documents/{doc_id}/scan")
+        assert unauth_retry.status_code == 401
+        assert sha256_hash not in unauth_retry.text
+        assert await _snapshot_counts() == baseline_counts
+
+        other_retry = await ac.post(
+            f"/evidence/documents/{doc_id}/scan",
+            headers=spoofed_headers,
+        )
+        assert other_retry.status_code == 403
+        assert sha256_hash not in other_retry.text
+        assert await _snapshot_counts() == baseline_counts
+
+        db_session.expire_all()
+        unchanged_doc = await db_session.get(EvidenceDocument, doc_id)
+        assert unchanged_doc is not None
+        assert unchanged_doc.lifecycle_status == "SCAN_ERROR"
+        assert unchanged_doc.scan_outcome == "ERROR"
+        assert unchanged_doc.evidence_id is None
+
+        # 3. Owner USER can retry their own eligible document
+        own_retry = await ac.post(
+            f"/evidence/documents/{doc_id}/scan",
+            headers=owner_headers,
+        )
+        assert own_retry.status_code == 202
+        assert own_retry.json()["job_status"] == "QUEUED"
+        own_job_id = own_retry.json()["job_id"]
+        assert own_job_id != initial_job_id
+
+        # Reset second job to terminal FAILED so ADMIN cross-user retry creates a new job
+        await db_session.rollback()
+        second_job = await db_session.get(ScanJob, own_job_id)
+        assert second_job is not None
+        second_job.status = "FAILED"
+        second_job.attempt_count = second_job.max_attempts
+        await db_session.commit()
+
+        # 4. ADMIN can retry another USER's eligible document
+        admin_retry = await ac.post(
+            f"/evidence/documents/{doc_id}/scan",
+            headers=admin_headers,
+        )
+        assert admin_retry.status_code == 202
+        assert admin_retry.json()["job_status"] == "QUEUED"
+        assert admin_retry.json()["job_id"] != own_job_id
