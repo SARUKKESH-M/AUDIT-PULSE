@@ -6,8 +6,9 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.ledger import get_ledger
+from app.core.ledger import _sha
 from app.models.db import Approval, Check, Control, Evidence, Framework, RiskScore
+from app.services.ledger_service import sync_and_verify_ledger
 
 
 def _extract_repo(source: str) -> str:
@@ -101,8 +102,7 @@ async def gather_report_data(session: AsyncSession, run_id: str) -> dict[str, An
         if c["status"] in ("fail", "error") and c["approval_decision"] == ""
     )
 
-    ledger = get_ledger()
-    ok, ledger_errors = ledger.verify()
+    ok, ledger_errors, ledger_entries = await sync_and_verify_ledger(session)
 
     return {
         "run_id": run_id,
@@ -122,8 +122,8 @@ async def gather_report_data(session: AsyncSession, run_id: str) -> dict[str, An
             "pending_approvals": pending_approvals,
         },
         "ledger": {
-            "entry_count": len(ledger),
-            "merkle_root": ledger.latest_root(),
+            "entry_count": len(ledger_entries),
+            "merkle_root": ledger_entries[-1].merkle_root if ledger_entries else _sha(),
             "verification_ok": ok,
             "errors": [{"seq": err.seq, "reason": err.reason} for err in ledger_errors],
         },

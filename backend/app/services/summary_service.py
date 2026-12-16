@@ -7,8 +7,8 @@ from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.ledger import get_ledger
 from app.models.db import Approval, Check, Control, Evidence, Framework, RiskScore
+from app.services.ledger_service import sync_and_verify_ledger
 
 
 def _normalized_weights() -> tuple[float, float, float, float]:
@@ -96,7 +96,8 @@ def compute_trust_score(
 
 
 async def gather_run_history(session: AsyncSession) -> list[dict[str, Any]]:
-    """Return all collection/evaluation runs ordered most-recent-first."""
+    """Return evaluated framework runs ordered most-recent-first (excluding standalone docs)."""
+    evaluated_runs_subquery = select(Check.run_id).distinct()
     runs_result = await session.execute(
         select(
             Evidence.run_id,
@@ -105,6 +106,10 @@ async def gather_run_history(session: AsyncSession) -> list[dict[str, Any]]:
         )
         .join(Control, Evidence.control_id == Control.id)
         .join(Framework, Control.framework_id == Framework.id)
+        .where(
+            Evidence.spec_kind != "manual_document_standalone",
+            Evidence.run_id.in_(evaluated_runs_subquery),
+        )
         .group_by(Evidence.run_id, Framework.code)
         .order_by(desc("latest_at"), desc(func.max(Evidence.id)))
     )
@@ -172,12 +177,11 @@ def _zero_trust_score() -> dict[str, Any]:
 async def gather_dashboard(session: AsyncSession) -> dict[str, Any]:
     """Aggregate current compliance posture, trust score, ledger state, and run history."""
     runs = await gather_run_history(session)
-    ledger = get_ledger()
-    ledger_ok, ledger_errors = ledger.verify()
+    ledger_ok, ledger_errors, ledger_entries = await sync_and_verify_ledger(session)
     ledger_info: dict[str, Any] = {
-        "entry_count": len(ledger),
+        "entry_count": len(ledger_entries),
         "verification_ok": ledger_ok,
-        "merkle_root": ledger.latest_root() if len(ledger) > 0 else "",
+        "merkle_root": ledger_entries[-1].merkle_root if ledger_entries else "",
     }
     if ledger_errors:
         ledger_info["errors"] = [

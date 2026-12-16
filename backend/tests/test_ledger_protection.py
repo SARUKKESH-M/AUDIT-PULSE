@@ -74,8 +74,9 @@ def test_tamper_endpoint_allowed_in_development(
     assert payload["verify_after"]["ok"] is False
 
 
-def test_ledger_closed_during_app_shutdown() -> None:
+async def test_ledger_closed_during_app_shutdown(db_session: AsyncSession) -> None:
     """App lifespan closes the ledger file handle when the application shuts down."""
+    assert db_session is not None
     ledger = get_ledger()
     with TestClient(app) as client:
         append_resp = client.post(
@@ -104,8 +105,9 @@ async def test_ledger_closed_when_lifespan_raises() -> None:
     assert ledger._file_handle is None
 
 
-def test_ledger_verify_works_after_normal_operations() -> None:
+async def test_ledger_verify_works_after_normal_operations(db_session: AsyncSession) -> None:
     """GET /ledger/verify reports clean integrity after normal appends and reads."""
+    assert db_session is not None
     client = TestClient(app)
     for idx in range(3):
         resp = client.post(

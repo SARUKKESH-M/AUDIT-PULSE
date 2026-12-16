@@ -1,10 +1,13 @@
 """Hash-chained, Merkle-rooted, append-only evidence ledger."""
 
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
+import tempfile
 import threading
 from typing import Any, TextIO
 
@@ -102,8 +105,62 @@ class TamperedLedgerError(Exception):
         super().__init__(f"ledger tamper detected at seq={seq}: {reason}")
 
 
+def verify_ledger_entries(entries: Sequence[LedgerEntry]) -> tuple[bool, list[TamperedLedgerError]]:
+    """Verify sequential ordering, payload hashes, chain links, and Merkle roots."""
+    errors: list[TamperedLedgerError] = []
+    prev = ""
+    leaf_hashes: list[str] = []
+
+    for expected_seq, entry in enumerate(entries):
+        if entry.seq != expected_seq:
+            errors.append(
+                TamperedLedgerError(
+                    entry.seq,
+                    f"sequence gap or mismatch — expected seq={expected_seq}",
+                )
+            )
+        recomputed_payload_hash = _payload_hash(entry.payload)
+        if recomputed_payload_hash != entry.payload_hash:
+            errors.append(
+                TamperedLedgerError(
+                    entry.seq,
+                    "payload hash mismatch — payload was edited after signing",
+                )
+            )
+
+        if entry.prev_leaf_hash != prev:
+            errors.append(
+                TamperedLedgerError(
+                    entry.seq,
+                    "prev_leaf_hash mismatch — predecessor chain link was altered",
+                )
+            )
+
+        expected_leaf = _leaf_hash(prev, entry.timestamp, recomputed_payload_hash)
+        if expected_leaf != entry.leaf_hash:
+            errors.append(
+                TamperedLedgerError(
+                    entry.seq,
+                    "leaf hash / chain broken — timestamp or hash was forged",
+                )
+            )
+        leaf_hashes.append(entry.leaf_hash)
+        prev = entry.leaf_hash
+
+        expected_root = _merkle_root(leaf_hashes)
+        if expected_root != entry.merkle_root:
+            errors.append(
+                TamperedLedgerError(
+                    entry.seq,
+                    "merkle root mismatch — tree structure was altered",
+                )
+            )
+
+    return (len(errors) == 0, errors)
+
+
 class Ledger:
-    """Append-only, hash-chained, Merkle-rooted JSONL evidence log."""
+    """Append-only, hash-chained, Merkle-rooted JSONL evidence log / cache."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -111,6 +168,7 @@ class Ledger:
         self._leaf_hashes: list[str] = []
         self._peaks: list[str | None] = []
         self._file_handle: TextIO | None = None
+        self._demo_tampered: bool = False
         self._lock = threading.Lock()
         if path.exists():
             self._load()
@@ -208,43 +266,98 @@ class Ledger:
             self._entries.append(entry)
             return entry
 
+    def mirror_entry(self, entry: LedgerEntry) -> bool:
+        """Append an authoritative DB-committed entry to local cache if contiguous."""
+        with self._lock:
+            if self._demo_tampered:
+                return False
+            expected_seq = len(self._entries)
+            expected_prev = self._entries[-1].leaf_hash if self._entries else ""
+            if entry.seq != expected_seq or entry.prev_leaf_hash != expected_prev:
+                return False
+            self._leaf_hashes.append(entry.leaf_hash)
+            self._rebuild_peak(entry.leaf_hash)
+            handle = self._get_file_handle()
+            handle.write(entry.to_json_line() + "\n")
+            handle.flush()
+            self._entries.append(entry)
+            return True
+
+    def replace_from_entries(self, entries: Sequence[LedgerEntry]) -> None:
+        """Reconstruct in-memory state and derived JSONL cache from authoritative DB rows."""
+        with self._lock:
+            self.close()
+            self._entries.clear()
+            self._leaf_hashes.clear()
+            self._peaks.clear()
+            self._demo_tampered = False
+
+            for entry in entries:
+                self._entries.append(entry)
+                self._leaf_hashes.append(entry.leaf_hash)
+                self._rebuild_peak(entry.leaf_hash)
+
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                with tempfile.NamedTemporaryFile(
+                    mode="w",
+                    encoding="utf-8",
+                    dir=self.path.parent,
+                    prefix=".ledger_sync_",
+                    delete=False,
+                ) as tmp:
+                    tmp_path = Path(tmp.name)
+                    for entry in self._entries:
+                        tmp.write(entry.to_json_line() + "\n")
+                    tmp.flush()
+                os.replace(tmp_path, self.path)
+            except OSError:
+                pass
+
     def verify(self) -> tuple[bool, list[TamperedLedgerError]]:
         """Recompute payload hashes, chain links, and Merkle roots across entries."""
-        errors: list[TamperedLedgerError] = []
-        prev = ""
-        leaf_hashes: list[str] = []
+        with self._lock:
+            return verify_ledger_entries(self._entries)
 
-        for entry in self._entries:
-            recomputed_payload_hash = _payload_hash(entry.payload)
-            if recomputed_payload_hash != entry.payload_hash:
-                errors.append(
-                    TamperedLedgerError(
-                        entry.seq,
-                        "payload hash mismatch — payload was edited after signing",
-                    )
-                )
+    def verify_disk_consistency(self, expected_entries: Sequence[LedgerEntry]) -> bool:
+        """Verify memory and disk JSONL cache match authoritative entries element-for-element."""
+        with self._lock:
+            if len(self._entries) != len(expected_entries):
+                return False
+            for cached_entry, expected_entry in zip(self._entries, expected_entries):
+                if cached_entry != expected_entry:
+                    return False
 
-            expected_leaf = _leaf_hash(prev, entry.timestamp, recomputed_payload_hash)
-            if expected_leaf != entry.leaf_hash:
-                errors.append(
-                    TamperedLedgerError(
-                        entry.seq,
-                        "leaf hash / chain broken — timestamp or hash was forged",
-                    )
-                )
-            leaf_hashes.append(entry.leaf_hash)
-            prev = entry.leaf_hash
+            if not expected_entries:
+                if not self.path.exists():
+                    return True
+                try:
+                    raw = self.path.read_text(encoding="utf-8").strip()
+                except OSError:
+                    return False
+                return raw == ""
 
-            expected_root = _merkle_root(leaf_hashes)
-            if expected_root != entry.merkle_root:
-                errors.append(
-                    TamperedLedgerError(
-                        entry.seq,
-                        "merkle root mismatch — tree structure was altered",
-                    )
-                )
+            if not self.path.exists():
+                return False
+            try:
+                disk_entries: list[LedgerEntry] = []
+                with self.path.open("r", encoding="utf-8") as handle:
+                    for raw_line in handle:
+                        line = raw_line.strip()
+                        if not line:
+                            continue
+                        disk_entries.append(LedgerEntry(**json.loads(line)))
+            except (OSError, json.JSONDecodeError, TypeError, ValueError):
+                return False
 
-        return (len(errors) == 0, errors)
+            if len(disk_entries) != len(expected_entries):
+                return False
+            for disk_entry, expected_entry in zip(disk_entries, expected_entries):
+                if disk_entry != expected_entry:
+                    return False
+
+            ok, _ = verify_ledger_entries(disk_entries)
+            return ok
 
     def all_entries(self) -> list[LedgerEntry]:
         """Return a shallow copy of all entries currently in the ledger."""
@@ -262,6 +375,7 @@ class Ledger:
         """DEMO ONLY: Forge a leaf hash on disk to prove verification fails."""
         with self._lock:
             self.close()
+            self._demo_tampered = True
             with self.path.open("r", encoding="utf-8") as handle:
                 lines = [line.strip() for line in handle if line.strip()]
             target = json.loads(lines[seq])
