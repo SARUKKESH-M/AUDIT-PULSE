@@ -1,7 +1,7 @@
 """Pydantic API schemas for AuditPulse."""
 
 from datetime import date, datetime, timezone
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, BaseModel, Field
 
@@ -340,4 +340,125 @@ class LogoutOut(BaseModel):
     """Response returned when an active session is invalidated."""
 
     logged_out: bool
+
+
+class DuplicateDocumentOut(BaseModel):
+    """Safe metadata summary describing an existing duplicate upload on a control."""
+
+    document_id: int
+    original_filename: str
+    uploaded_at: UtcDateTime
+    lifecycle_status: str
+
+
+class EvidenceUploadOut(BaseModel):
+    """Sanitized metadata returned upon quarantined manual document upload."""
+
+    document_id: int
+    original_filename: str
+    mime_type: str
+    file_size_bytes: int
+    sha256_hash: str
+    uploaded_at: UtcDateTime
+    lifecycle_status: str
+    duplicate_detected: bool
+    duplicate_warning: str | None = None
+    duplicate_of: DuplicateDocumentOut | None = None
+    control_id: int
+    control_code: str
+    control_title: str
+    framework_code: str
+    run_id: str | None = None
+
+
+class DocumentScanStatusOut(BaseModel):
+    """Sanitized quarantine scan status and compliance review state."""
+
+    document_id: int
+    control_id: int
+    control_code: str
+    framework_code: str
+    run_id: str | None = None
+    sha256_hash: str
+    file_size_bytes: int
+    mime_type: str
+    lifecycle_status: str
+    scan_outcome: str
+    review_status: str
+    promoted: bool
+    evidence_id: int | None = None
+    scanner_version: str = ""
+    scan_signature: str = ""
+    scan_error_message: str = ""
+    uploaded_at: UtcDateTime
+    scan_started_at: UtcDateTime | None = None
+    scan_completed_at: UtcDateTime | None = None
+    job_id: int | None = None
+    job_status: str | None = None
+    dispatch_status: str = ""
+    attempt_count: int = 0
+    max_attempts: int = 0
+    last_error: str = ""
+
+
+class ScanClaimRequest(BaseModel):
+    """Runner claim request for a queued or retryable antivirus scan job."""
+
+    job_id: int | None = None
+    worker_id: str = Field(min_length=1, max_length=128)
+
+
+class ScanClaimOut(BaseModel):
+    """Scoped private object fetch lease granted to verified GitHub Actions runners."""
+
+    job_id: int
+    document_id: int
+    storage_key: str
+    storage_backend: str
+    sha256_hash: str
+    mime_type: str
+    file_size_bytes: int
+    claim_token: str
+    lease_expires_at: UtcDateTime
+    download_url: str | None = Field(default=None, repr=False)
+
+
+class ScanCallbackRequest(BaseModel):
+    """Authenticated antivirus scan result payload submitted by the isolated runner."""
+
+    job_id: int
+    document_id: int
+    sha256_hash: str = Field(min_length=64, max_length=64)
+    claim_token: str = Field(min_length=16, max_length=256)
+    verdict: Literal["CLEAN", "INFECTED", "ERROR"]
+    scanner_version: str = Field(default="", max_length=160)
+    signature: str = Field(default="", max_length=256)
+    error_message: str = Field(default="", max_length=300)
+
+
+class ScanCallbackOut(BaseModel):
+    """Sanitized confirmation returned to the runner upon callback acceptance."""
+
+    accepted: bool
+    job_id: int
+    document_id: int
+    lifecycle_status: str
+    scan_outcome: str
+    review_status: str
+    promoted: bool
+
+
+class StorageDiagnosticOut(BaseModel):
+    """Temporary ADMIN-only non-sensitive storage readiness diagnostic."""
+
+    storage_backend: str
+    supabase_config_vars_present: dict[str, bool]
+    all_supabase_vars_present: bool
+    is_supabase_storage_configured: bool
+    supabase_backend_initialized: bool
+    connectivity_check_attempted: bool
+    connectivity_ok: bool | None = None
+    bucket_accessible: bool | None = None
+    diagnostic_detail: str = ""
+
 

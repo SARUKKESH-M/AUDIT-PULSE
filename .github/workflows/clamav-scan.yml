@@ -1,0 +1,56 @@
+name: AuditPulse Quarantined Evidence ClamAV Scan
+
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: "Numeric ScanJob ID to scan in isolation"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clamav-scan-${{ github.event.inputs.job_id || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  clamav-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install and update ClamAV daemon
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clamav clamav-daemon
+          sudo systemctl stop clamav-freshclam || true
+          sudo freshclam
+          sudo systemctl start clamav-daemon
+          for i in $(seq 1 30); do
+            if sudo test -S /var/run/clamav/clamd.ctl; then
+              sudo chmod 666 /var/run/clamav/clamd.ctl
+              break
+            fi
+            sleep 1
+          done
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install minimal scanner dependencies
+        run: python -m pip install --no-cache-dir aiosqlite==0.20.0 boto3==1.35.99 httpx==0.28.1 pydantic==2.10.4 pydantic-settings==2.7.0 sqlalchemy==2.0.36
+
+      - name: Scan quarantined document via scoped claim URL and send signed callback
+        env:
+          AUDITPULSE_API_URL: ${{ secrets.AUDITPULSE_API_URL }}
+          AUDITPULSE_SCAN_CALLBACK_SECRET: ${{ secrets.AUDITPULSE_SCAN_CALLBACK_SECRET }}
+          AUDITPULSE_CLAMAV_SOCKET: /var/run/clamav/clamd.ctl
+          AUDITPULSE_SCAN_JOB_ID: ${{ github.event.inputs.job_id }}
+        run: python scripts/run_clamav_scan.py

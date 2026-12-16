@@ -168,6 +168,59 @@ export interface EvidenceDetail {
   run_id: string
 }
 
+export interface DuplicateDocumentSummary {
+  document_id: number
+  original_filename: string
+  uploaded_at: string
+  lifecycle_status: string
+}
+
+export interface EvidenceUploadResult {
+  document_id: number
+  original_filename: string
+  mime_type: string
+  file_size_bytes: number
+  sha256_hash: string
+  uploaded_at: string
+  lifecycle_status: string
+  duplicate_detected: boolean
+  duplicate_warning: string | null
+  duplicate_of: DuplicateDocumentSummary | null
+  control_id: number
+  control_code: string
+  control_title: string
+  framework_code: string
+  run_id: string | null
+}
+
+export interface DocumentScanStatus {
+  document_id: number
+  control_id: number
+  control_code: string
+  framework_code: string
+  run_id: string | null
+  sha256_hash: string
+  file_size_bytes: number
+  mime_type: string
+  lifecycle_status: string
+  scan_outcome: string
+  review_status: string
+  promoted: boolean
+  evidence_id: number | null
+  scanner_version: string
+  scan_signature: string
+  scan_error_message: string
+  uploaded_at: string
+  scan_started_at: string | null
+  scan_completed_at: string | null
+  job_id: number | null
+  job_status: string | null
+  dispatch_status: string
+  attempt_count: number
+  max_attempts: number
+  last_error: string
+}
+
 export interface ControlMapping {
   mapping_id: number
   this_control_id: number

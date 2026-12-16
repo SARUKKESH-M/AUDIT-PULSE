@@ -6,9 +6,11 @@ import type {
   CollectResult,
   ControlMapping,
   Dashboard,
+  DocumentScanStatus,
   DriftReport,
   EvaluateResult,
   EvidenceDetail,
+  EvidenceUploadResult,
   FrameworkControl,
   FrameworkSummary,
   GoogleNonceResponse,
@@ -88,14 +90,20 @@ async function apiFetch<T>(
 ): Promise<T> {
   const url = buildApiUrl(path)
   const token = skipAuth ? null : overrideKey?.trim() || getStoredSessionToken()
+  const isFormData =
+    typeof FormData !== 'undefined' && options?.body instanceof FormData
   const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
+    ...(!isFormData ? { 'Content-Type': 'application/json' } : {}),
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
   }
 
   if (options?.headers) {
     const extra = new Headers(options.headers)
     extra.forEach((value, key) => {
+      // Never force a static Content-Type on FormData; fetch must set the boundary.
+      if (isFormData && key.toLowerCase() === 'content-type') {
+        return
+      }
       headers[key] = value
     })
   }
@@ -215,6 +223,47 @@ export async function getEvidenceDetail(
   evidenceId: number
 ): Promise<EvidenceDetail> {
   return apiFetch<EvidenceDetail>(`/evidence/${evidenceId}`)
+}
+
+export interface UploadManualEvidenceInput {
+  file: File
+  controlId: number
+  runId?: string
+  notes?: string
+}
+
+/** Upload a manual compliance document into private M2/M3 quarantine. */
+export async function uploadManualEvidence({
+  file,
+  controlId,
+  runId,
+  notes,
+}: UploadManualEvidenceInput): Promise<EvidenceUploadResult> {
+  const formData = new FormData()
+  formData.append('file', file)
+  formData.append('control_id', String(controlId))
+  const cleanRunId = runId?.trim()
+  if (cleanRunId) {
+    formData.append('run_id', cleanRunId)
+  }
+  const cleanNotes = notes?.trim()
+  if (cleanNotes) {
+    formData.append('notes', cleanNotes)
+  }
+
+  return apiFetch<EvidenceUploadResult>('/evidence/upload', {
+    method: 'POST',
+    body: formData,
+  })
+}
+
+/** Fetch sanitized antivirus scan and review status for a quarantined document. */
+export async function getDocumentScanStatus(
+  documentId: number
+): Promise<DocumentScanStatus> {
+  return apiFetch<DocumentScanStatus>(
+    `/evidence/documents/${documentId}/scan-status`
+  )
 }
 
 export async function getControlMappings(

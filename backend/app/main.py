@@ -1,13 +1,15 @@
 """FastAPI application entrypoint for AuditPulse."""
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import datetime
 import logging
 import re
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import Headers, MutableHeaders
@@ -15,14 +17,16 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core.config import settings
 from app.core.database import async_session_maker, get_db, init_db
-from app.core.ledger import get_ledger
+from app.core.ledger import _sha, get_ledger
 from app.models.db import (
     Approval,
     Check as CheckModel,
     Control,
     Evidence as EvidenceModel,
+    EvidenceDocument,
     Framework,
     RiskScore,
+    ScanJob,
 )
 from app.models.schemas import (
     AppendRequest,
@@ -35,11 +39,14 @@ from app.models.schemas import (
     CollectResult,
     ControlOut,
     DashboardOut,
+    DocumentScanStatusOut,
     DriftReport,
+    DuplicateDocumentOut,
     ErrorResponse,
     EvaluateRequest,
     EvaluateResult,
     EvidenceOut,
+    EvidenceUploadOut,
     FrameworkOut,
     GoogleAuthRequest,
     GoogleNonceOut,
@@ -53,9 +60,15 @@ from app.models.schemas import (
     RulePackLoadRequest,
     RulePackLoadResult,
     RunHistoryItem,
+    ScanCallbackOut,
+    ScanCallbackRequest,
+    ScanClaimOut,
+    ScanClaimRequest,
+    StorageDiagnosticOut,
     TamperDemoResult,
     TrustScoreOut,
 )
+from app.services.antivirus_scanner import ScanResult, ScanVerdict
 from app.services.approval import approve_check
 from app.services.auth_service import (
     AuthConfigurationError,
@@ -73,10 +86,39 @@ from app.services.auth_service import (
 from app.services.control_mapper import get_framework_summary, get_mappings_for_control
 from app.services.drift_service import compare_runs
 from app.services.evaluator import evaluate_evidence
+from app.services.ledger_outbox import reconcile_ledger_outbox
+from app.services.ledger_service import (
+    LedgerDatabaseError,
+    append_db_ledger_entry,
+    import_legacy_jsonl_if_db_empty,
+    reconstruct_ledger_from_db,
+    record_to_ledger_entry,
+    sync_and_verify_ledger,
+)
+from app.services.evidence_upload import (
+    UploadError,
+    enforce_upload_rate_limit,
+    upload_manual_evidence,
+)
 from app.services.exporter import generate_csv, generate_pdf
 from app.services.github_adapter import collect_evidence_for_framework
 from app.services.report_service import gather_report_data
+from app.services.role_service import ROLE_ADMIN, VALID_ROLES, ensure_user_role
 from app.services.rule_parser import load_all_rulepacks, load_mapping, load_rulepack
+from app.services.scan_jobs import (
+    ScanJobError,
+    claim_scan_job_for_runner,
+    dispatch_scan_workflow,
+    enqueue_scan_job,
+    process_runner_scan_callback,
+    verify_runner_request,
+)
+from app.services.storage import (
+    StorageError,
+    SupabaseStorageBackend,
+    get_document_storage,
+    redact_signed_url,
+)
 from app.services.summary_service import gather_dashboard, gather_run_history
 
 
@@ -103,12 +145,28 @@ def _is_development() -> bool:
 
 
 def _redact_secrets(message: str) -> str:
-    """Scrub configured tokens and common credential patterns from log output."""
-    sanitized = _SECRET_PATTERN.sub("[REDACTED]", message)
+    """Scrub configured tokens, signed URL queries, and credential patterns from log output."""
+    sanitized = redact_signed_url(_SECRET_PATTERN.sub("[REDACTED]", message))
     if settings.github_token:
         sanitized = sanitized.replace(settings.github_token, "[REDACTED]")
     if settings.session_secret:
         sanitized = sanitized.replace(settings.session_secret, "[REDACTED]")
+    if settings.r2_access_key_id:
+        sanitized = sanitized.replace(settings.r2_access_key_id, "[REDACTED]")
+    if settings.r2_secret_access_key:
+        sanitized = sanitized.replace(settings.r2_secret_access_key, "[REDACTED]")
+    if settings.supabase_storage_endpoint:
+        sanitized = sanitized.replace(settings.supabase_storage_endpoint, "[REDACTED]")
+    if settings.supabase_storage_bucket_name:
+        sanitized = sanitized.replace(settings.supabase_storage_bucket_name, "[REDACTED]")
+    if settings.supabase_storage_access_key_id:
+        sanitized = sanitized.replace(settings.supabase_storage_access_key_id, "[REDACTED]")
+    if settings.supabase_storage_secret_access_key:
+        sanitized = sanitized.replace(settings.supabase_storage_secret_access_key, "[REDACTED]")
+    if settings.scan_callback_secret:
+        sanitized = sanitized.replace(settings.scan_callback_secret, "[REDACTED]")
+    if settings.github_actions_token:
+        sanitized = sanitized.replace(settings.github_actions_token, "[REDACTED]")
     return sanitized
 
 
@@ -174,6 +232,10 @@ class SessionAuthMiddleware:
             or (method == "GET" and path == "/health")
             or (method == "GET" and path == "/auth/google/nonce")
             or (method == "POST" and path == "/auth/google")
+            or (
+                method == "POST"
+                and path in ("/internal/scans/claim", "/internal/scans/callback")
+            )
         ):
             await self.app(scope, receive, send)
             return
@@ -243,6 +305,9 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         result = await session.execute(select(Framework))
         if result.scalars().first() is None:
             await load_all_rulepacks(session)
+        await import_legacy_jsonl_if_db_empty(session)
+        await reconstruct_ledger_from_db(session)
+        await reconcile_ledger_outbox(session)
     get_ledger()
     try:
         yield
@@ -427,29 +492,45 @@ async def auth_logout(
 
 
 @app.post("/ledger/append", tags=["ledger"], response_model=LedgerEntryOut)
-async def ledger_append(body: AppendRequest) -> LedgerEntryOut:
-    """Append a payload entry to the tamper-evident evidence ledger."""
-    ledger = get_ledger()
-    entry = ledger.append(body.payload_type, body.payload_id, body.payload)
+async def ledger_append(
+    body: AppendRequest,
+    session: AsyncSession = Depends(get_db),
+) -> LedgerEntryOut:
+    """Append a payload entry to the authoritative evidence ledger."""
+    try:
+        record = await append_db_ledger_entry(
+            session,
+            payload_type=body.payload_type,
+            payload_id=body.payload_id,
+            payload=body.payload,
+        )
+    except LedgerDatabaseError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    entry = record_to_ledger_entry(record)
     return LedgerEntryOut(**entry.to_api_dict())
 
 
 @app.get("/ledger", tags=["ledger"], response_model=list[LedgerEntryOut])
-async def ledger_list() -> list[LedgerEntryOut]:
+async def ledger_list(session: AsyncSession = Depends(get_db)) -> list[LedgerEntryOut]:
     """List all entries recorded in the evidence ledger without payload bodies."""
-    ledger = get_ledger()
-    return [LedgerEntryOut(**entry.to_api_dict()) for entry in ledger.all_entries()]
+    try:
+        _ok, _errors, entries = await sync_and_verify_ledger(session)
+    except LedgerDatabaseError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return [LedgerEntryOut(**entry.to_api_dict()) for entry in entries]
 
 
 @app.get("/ledger/verify", tags=["ledger"], response_model=LedgerVerifyResult)
-async def ledger_verify() -> LedgerVerifyResult:
-    """Verify hash chaining and Merkle roots across all ledger entries."""
-    ledger = get_ledger()
-    ok, errors = ledger.verify()
+async def ledger_verify(session: AsyncSession = Depends(get_db)) -> LedgerVerifyResult:
+    """Verify hash chaining and Merkle roots across all authoritative ledger entries."""
+    try:
+        ok, errors, entries = await sync_and_verify_ledger(session)
+    except LedgerDatabaseError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     return LedgerVerifyResult(
         ok=ok,
-        entry_count=len(ledger),
-        latest_root=ledger.latest_root(),
+        entry_count=len(entries),
+        latest_root=entries[-1].merkle_root if entries else _sha(),
         errors=[LedgerError(seq=e.seq, reason=e.reason) for e in errors],
     )
 
@@ -662,6 +743,486 @@ async def evidence_collect(
         error=error,
         evidence=evidence_out,
     )
+
+
+@app.post(
+    "/evidence/upload",
+    tags=["evidence"],
+    status_code=201,
+    response_model=EvidenceUploadOut,
+)
+async def evidence_upload(
+    request: Request,
+    file: UploadFile = File(...),
+    control_id: int = Form(...),
+    run_id: str | None = Form(default=None),
+    notes: str | None = Form(default=None),
+    principal: AuthenticatedPrincipal = Depends(_require_authenticated_principal),
+    session: AsyncSession = Depends(get_db),
+) -> EvidenceUploadOut:
+    """Validate, hash, and quarantine a manually uploaded compliance document."""
+    try:
+        enforce_upload_rate_limit(principal.subject, _client_ip(request))
+        outcome = await upload_manual_evidence(
+            session,
+            principal=principal,
+            upload_file=file,
+            control_id=control_id,
+            run_id=run_id,
+            notes=notes,
+        )
+    except UploadError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+    doc = outcome.document
+    scan_job_id = (doc.metadata_json or {}).get("scan_job_id")
+    if isinstance(scan_job_id, int) and settings.scan_dispatch_enabled:
+        await dispatch_scan_workflow(session, scan_job_id)
+    dup = outcome.duplicate_of
+    warning = (
+        f"Duplicate SHA-256 detected for control {outcome.control.code}: "
+        f"matches earlier upload #{dup.document_id} ({dup.original_filename}). "
+        "Separate upload record preserved."
+        if outcome.duplicate_detected and dup is not None
+        else None
+    )
+
+    return EvidenceUploadOut(
+        document_id=doc.id,
+        original_filename=doc.original_filename,
+        mime_type=doc.mime_type,
+        file_size_bytes=doc.file_size_bytes,
+        sha256_hash=doc.sha256_hash,
+        uploaded_at=doc.uploaded_at,
+        lifecycle_status=doc.lifecycle_status,
+        duplicate_detected=outcome.duplicate_detected,
+        duplicate_warning=warning,
+        duplicate_of=(
+            DuplicateDocumentOut(
+                document_id=dup.document_id,
+                original_filename=dup.original_filename,
+                uploaded_at=dup.uploaded_at,
+                lifecycle_status=dup.lifecycle_status,
+            )
+            if dup is not None
+            else None
+        ),
+        control_id=outcome.control.id,
+        control_code=outcome.control.code,
+        control_title=outcome.control.title,
+        framework_code=outcome.framework.code,
+        run_id=doc.run_id,
+    )
+
+
+async def _build_scan_status_out(
+    session: AsyncSession,
+    doc: EvidenceDocument,
+    latest_job: ScanJob | None = None,
+) -> DocumentScanStatusOut:
+    """Assemble safe scan and promotion metadata without storage keys or PII."""
+    control = await session.get(Control, doc.control_id)
+    framework = await session.get(Framework, doc.framework_id)
+    if latest_job is None:
+        latest_job = (
+            await session.execute(
+                select(ScanJob)
+                .where(ScanJob.document_id == doc.id)
+                .order_by(ScanJob.id.desc())
+            )
+        ).scalars().first()
+
+    return DocumentScanStatusOut(
+        document_id=doc.id,
+        control_id=doc.control_id,
+        control_code=control.code if control is not None else "",
+        framework_code=framework.code if framework is not None else "",
+        run_id=doc.run_id,
+        sha256_hash=doc.sha256_hash,
+        file_size_bytes=doc.file_size_bytes,
+        mime_type=doc.mime_type,
+        lifecycle_status=doc.lifecycle_status,
+        scan_outcome=doc.scan_outcome,
+        review_status=doc.review_status,
+        promoted=doc.evidence_id is not None,
+        evidence_id=doc.evidence_id,
+        scanner_version=doc.scanner_version,
+        scan_signature=doc.scan_signature,
+        scan_error_message=doc.scan_error_message,
+        uploaded_at=doc.uploaded_at,
+        scan_started_at=doc.scan_started_at,
+        scan_completed_at=doc.scan_completed_at,
+        job_id=latest_job.id if latest_job is not None else None,
+        job_status=latest_job.status if latest_job is not None else None,
+        dispatch_status=latest_job.dispatch_status if latest_job is not None else "",
+        attempt_count=latest_job.attempt_count if latest_job is not None else 0,
+        max_attempts=latest_job.max_attempts if latest_job is not None else 0,
+        last_error=latest_job.last_error if latest_job is not None else "",
+    )
+
+
+async def _authorize_document_access(
+    session: AsyncSession,
+    *,
+    document_id: int,
+    principal: AuthenticatedPrincipal,
+    action_label: str,
+) -> EvidenceDocument:
+    """Resolve DB role and enforce ADMIN or uploader ownership before document access."""
+    role_record = await ensure_user_role(
+        session,
+        subject=principal.subject,
+        verified_email=principal.email,
+        email_verified=True,
+    )
+    if role_record.role not in VALID_ROLES:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Caller is not authorized to {action_label}.",
+        )
+
+    doc = await session.get(EvidenceDocument, document_id)
+    if doc is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Evidence document {document_id} not found.",
+        )
+
+    if role_record.role != ROLE_ADMIN and doc.uploaded_by_subject != principal.subject:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Caller is not authorized to {action_label}.",
+        )
+    return doc
+
+
+@app.get(
+    "/evidence/documents/{document_id}/scan-status",
+    tags=["evidence"],
+    response_model=DocumentScanStatusOut,
+)
+async def get_document_scan_status(
+    document_id: int,
+    principal: AuthenticatedPrincipal = Depends(_require_authenticated_principal),
+    session: AsyncSession = Depends(get_db),
+) -> DocumentScanStatusOut:
+    """Return quarantine antivirus scan status for a manually uploaded document."""
+    doc = await _authorize_document_access(
+        session,
+        document_id=document_id,
+        principal=principal,
+        action_label="view document scan status",
+    )
+    return await _build_scan_status_out(session, doc)
+
+
+@app.post(
+    "/evidence/documents/{document_id}/scan",
+    tags=["evidence"],
+    status_code=202,
+    response_model=DocumentScanStatusOut,
+)
+async def queue_document_scan_retry(
+    document_id: int,
+    principal: AuthenticatedPrincipal = Depends(_require_authenticated_principal),
+    session: AsyncSession = Depends(get_db),
+) -> DocumentScanStatusOut:
+    """Queue or retry an antivirus scan job without bypassing ClamAV."""
+    await _authorize_document_access(
+        session,
+        document_id=document_id,
+        principal=principal,
+        action_label="trigger document scans",
+    )
+
+    try:
+        job = await enqueue_scan_job(
+            session,
+            document_id=document_id,
+            allow_retry_error=True,
+        )
+        await session.commit()
+    except ScanJobError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+    doc = await session.get(EvidenceDocument, document_id)
+    if doc is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Evidence document {document_id} not found.",
+        )
+    if settings.scan_dispatch_enabled:
+        await dispatch_scan_workflow(session, job.id)
+    return await _build_scan_status_out(session, doc, latest_job=job)
+
+
+_MAX_INTERNAL_SCAN_BODY_BYTES = 64 * 1024
+
+
+async def _read_bounded_internal_body(
+    request: Request,
+    max_bytes: int = _MAX_INTERNAL_SCAN_BODY_BYTES,
+) -> bytes:
+    """Read request body up to max_bytes, rejecting oversized Content-Length or stream."""
+    raw_cl = request.headers.get("content-length")
+    if raw_cl is not None:
+        try:
+            declared = int(raw_cl.strip())
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid Content-Length header.",
+            ) from exc
+        if declared < 0:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid Content-Length header.",
+            )
+        if declared > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail="Request body exceeds maximum allowed size of 64 KiB.",
+            )
+
+    buf = bytearray()
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        if len(buf) + len(chunk) > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail="Request body exceeds maximum allowed size of 64 KiB.",
+            )
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+@app.post(
+    "/internal/scans/claim",
+    tags=["evidence"],
+    response_model=ScanClaimOut,
+)
+async def claim_scan_job_endpoint(
+    request: Request,
+    session: AsyncSession = Depends(get_db),
+) -> ScanClaimOut:
+    """Protected endpoint for GitHub Actions ClamAV runners to claim a queued scan job."""
+    raw_body = await _read_bounded_internal_body(request)
+    try:
+        await verify_runner_request(
+            session,
+            method_tag="CLAIM",
+            timestamp_header=request.headers.get("x-auditpulse-timestamp", ""),
+            nonce_header=request.headers.get("x-auditpulse-nonce", ""),
+            signature_header=request.headers.get("x-auditpulse-signature", ""),
+            body_bytes=raw_body,
+        )
+        req_payload = ScanClaimRequest.model_validate_json(raw_body)
+        claimed = await claim_scan_job_for_runner(
+            session,
+            worker_id=req_payload.worker_id,
+            job_id=req_payload.job_id,
+        )
+    except ScanJobError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    except Exception as exc:
+        await session.rollback()
+        raise HTTPException(status_code=400, detail="Malformed scan claim request.") from exc
+
+    return ScanClaimOut(**claimed)
+
+
+@app.post(
+    "/internal/scans/callback",
+    tags=["evidence"],
+    response_model=ScanCallbackOut,
+)
+async def receive_scan_callback_endpoint(
+    request: Request,
+    session: AsyncSession = Depends(get_db),
+) -> ScanCallbackOut:
+    """Authenticated, replay-resistant callback for isolated GitHub Actions ClamAV verdicts."""
+    raw_body = await _read_bounded_internal_body(request)
+    try:
+        await verify_runner_request(
+            session,
+            method_tag="CALLBACK",
+            timestamp_header=request.headers.get("x-auditpulse-timestamp", ""),
+            nonce_header=request.headers.get("x-auditpulse-nonce", ""),
+            signature_header=request.headers.get("x-auditpulse-signature", ""),
+            body_bytes=raw_body,
+        )
+        cb_payload = ScanCallbackRequest.model_validate_json(raw_body)
+        result = ScanResult(
+            verdict=ScanVerdict(cb_payload.verdict),
+            scanner_version=cb_payload.scanner_version,
+            signature=cb_payload.signature,
+            error_message=cb_payload.error_message,
+        )
+        outcome = await process_runner_scan_callback(
+            session,
+            job_id=cb_payload.job_id,
+            document_id=cb_payload.document_id,
+            sha256_hash=cb_payload.sha256_hash,
+            claim_token=cb_payload.claim_token,
+            result=result,
+        )
+    except ScanJobError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    except Exception as exc:
+        await session.rollback()
+        raise HTTPException(status_code=400, detail="Malformed scan callback payload.") from exc
+
+    return ScanCallbackOut(**outcome)
+
+
+async def _require_admin_principal(
+    request: Request,
+    session: AsyncSession = Depends(get_db),
+) -> AuthenticatedPrincipal:
+    """Authenticate Bearer token and require server-authoritative ADMIN role."""
+    principal = await _require_authenticated_principal(request, session)
+    role_record = await ensure_user_role(
+        session,
+        subject=principal.subject,
+        verified_email=principal.email,
+        email_verified=True,
+    )
+    if role_record.role != ROLE_ADMIN:
+        raise HTTPException(
+            status_code=403,
+            detail="Administrator privileges are required.",
+        )
+    return principal
+
+
+def _safe_storage_error_detail(exc: BaseException) -> str:
+    """Return a secret-free diagnostic summary for storage connectivity failures."""
+    cause = exc.__cause__
+    resp = getattr(cause, "response", None)
+    if isinstance(resp, dict):
+        status = resp.get("ResponseMetadata", {}).get("HTTPStatusCode")
+        if isinstance(status, int):
+            return f"Supabase S3 connectivity or bucket access failed (HTTP {status})."
+    if cause is not None:
+        return f"Supabase S3 connectivity or bucket access failed ({cause.__class__.__name__})."
+    return _redact_secrets(str(exc)) or "Supabase S3 connectivity or bucket access failed."
+
+
+@app.get(
+    "/admin/diagnostics/storage",
+    tags=["admin-diagnostics"],
+    response_model=StorageDiagnosticOut,
+)
+async def get_admin_storage_diagnostics(
+    principal: AuthenticatedPrincipal = Depends(_require_admin_principal),
+) -> StorageDiagnosticOut:
+    """Temporary ADMIN-only diagnostic verifying Supabase Storage configuration and bucket access."""
+    _ = principal
+    vars_present: dict[str, bool] = {
+        "AUDITPULSE_SUPABASE_STORAGE_ENDPOINT": bool(
+            settings.supabase_storage_endpoint.strip()
+        ),
+        "AUDITPULSE_SUPABASE_STORAGE_BUCKET_NAME": bool(
+            settings.supabase_storage_bucket_name.strip()
+        ),
+        "AUDITPULSE_SUPABASE_STORAGE_REGION": bool(
+            settings.supabase_storage_region.strip()
+        ),
+        "AUDITPULSE_SUPABASE_STORAGE_ACCESS_KEY_ID": bool(
+            settings.supabase_storage_access_key_id.strip()
+        ),
+        "AUDITPULSE_SUPABASE_STORAGE_SECRET_ACCESS_KEY": bool(
+            settings.supabase_storage_secret_access_key.strip()
+        ),
+    }
+    all_present = all(vars_present.values())
+    is_configured = settings.is_supabase_storage_configured
+
+    backend: object | None = None
+    initialized = False
+    detail = ""
+
+    if settings.storage_backend == "supabase" or is_configured:
+        try:
+            if settings.storage_backend == "supabase":
+                candidate = get_document_storage()
+            else:
+                candidate = SupabaseStorageBackend(
+                    endpoint_url=settings.supabase_storage_endpoint,
+                    bucket_name=settings.supabase_storage_bucket_name,
+                    region_name=settings.supabase_storage_region,
+                    access_key_id=settings.supabase_storage_access_key_id,
+                    secret_access_key=settings.supabase_storage_secret_access_key,
+                )
+            if getattr(candidate, "backend_name", "") == "supabase":
+                backend = candidate
+                initialized = True
+            else:
+                detail = "Active storage backend is not SupabaseStorageBackend."
+        except StorageError as exc:
+            detail = _redact_secrets(str(exc))
+        except Exception as exc:
+            detail = f"SupabaseStorageBackend initialization failed ({exc.__class__.__name__})."
+    else:
+        detail = "Supabase Storage configuration is incomplete or inactive."
+
+    if not initialized or backend is None:
+        return StorageDiagnosticOut(
+            storage_backend=settings.storage_backend,
+            supabase_config_vars_present=vars_present,
+            all_supabase_vars_present=all_present,
+            is_supabase_storage_configured=is_configured,
+            supabase_backend_initialized=False,
+            connectivity_check_attempted=False,
+            connectivity_ok=None,
+            bucket_accessible=None,
+            diagnostic_detail=_redact_secrets(detail),
+        )
+
+    try:
+        await asyncio.to_thread(
+            backend.object_exists,  # type: ignore[attr-defined]
+            "quarantine/0000/00/diagnosticprobe",
+        )
+        return StorageDiagnosticOut(
+            storage_backend=settings.storage_backend,
+            supabase_config_vars_present=vars_present,
+            all_supabase_vars_present=all_present,
+            is_supabase_storage_configured=is_configured,
+            supabase_backend_initialized=True,
+            connectivity_check_attempted=True,
+            connectivity_ok=True,
+            bucket_accessible=True,
+            diagnostic_detail="Supabase S3 connectivity and bucket access verified.",
+        )
+    except StorageError as exc:
+        return StorageDiagnosticOut(
+            storage_backend=settings.storage_backend,
+            supabase_config_vars_present=vars_present,
+            all_supabase_vars_present=all_present,
+            is_supabase_storage_configured=is_configured,
+            supabase_backend_initialized=True,
+            connectivity_check_attempted=True,
+            connectivity_ok=False,
+            bucket_accessible=False,
+            diagnostic_detail=_redact_secrets(_safe_storage_error_detail(exc)),
+        )
+    except Exception as exc:
+        return StorageDiagnosticOut(
+            storage_backend=settings.storage_backend,
+            supabase_config_vars_present=vars_present,
+            all_supabase_vars_present=all_present,
+            is_supabase_storage_configured=is_configured,
+            supabase_backend_initialized=True,
+            connectivity_check_attempted=True,
+            connectivity_ok=False,
+            bucket_accessible=False,
+            diagnostic_detail=f"Supabase S3 connectivity check failed ({exc.__class__.__name__}).",
+        )
 
 
 @app.get("/evidence", tags=["evidence"], response_model=list[EvidenceOut])
