@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Eye, FolderLock, RefreshCw, Search } from 'lucide-react'
+import { Eye, FolderLock, RefreshCw, Search, Upload } from 'lucide-react'
 import {
   getEvidenceList,
   parseUtcTimestampMs,
@@ -7,6 +7,7 @@ import {
 } from '../api'
 import type { EvidenceDetail } from '../types'
 import EvidenceDetailDrawer from './EvidenceDetailDrawer'
+import ManualUploadModal from './ManualUploadModal'
 import {
   AlertBanner,
   Badge,
@@ -59,6 +60,7 @@ export default function EvidenceCenterView({
   const [selectedEvidenceId, setSelectedEvidenceId] = useState<number | null>(
     null
   )
+  const [uploadModalOpen, setUploadModalOpen] = useState(false)
 
   const onUnauthorizedRef = useRef(onUnauthorized)
   onUnauthorizedRef.current = onUnauthorized
@@ -257,19 +259,29 @@ export default function EvidenceCenterView({
             </p>
           </div>
 
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={loading}
-            onClick={() => void loadEvidence()}
-            leftIcon={
-              <RefreshCw
-                className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`}
-              />
-            }
-          >
-            Reload Evidence
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => setUploadModalOpen(true)}
+              leftIcon={<Upload className="w-3.5 h-3.5" />}
+            >
+              Upload Document
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={loading}
+              onClick={() => void loadEvidence()}
+              leftIcon={
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`}
+                />
+              }
+            >
+              Reload Evidence
+            </Button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
@@ -362,6 +374,15 @@ export default function EvidenceCenterView({
         evidenceId={selectedEvidenceId}
         onClose={() => setSelectedEvidenceId(null)}
         onUnauthorized={() => onUnauthorizedRef.current()}
+      />
+
+      <ManualUploadModal
+        open={uploadModalOpen}
+        onClose={() => setUploadModalOpen(false)}
+        onUnauthorized={() => {
+          setUploadModalOpen(false)
+          onUnauthorizedRef.current()
+        }}
       />
     </div>
   )
